@@ -1,0 +1,51 @@
+# === Rahasia / konfigurasi lokal ===
+.env
+.env.*
+!.env.example
+*.pem
+*.pfx
+
+# === Biner pihak ketiga (Oracle Instant Client ~488 MB) ===
+instantclient-*/
+/sql-query-exporter/instantclient-*/
+
+# === Output dan data pengguna ===
+output/
+exports/
+staging/
+tmp/
+*.db-wal
+*.db-shm
+*.db-journal
+
+# === Rust ===
+target/
+
+# === Node / Vue / Tauri ===
+node_modules/
+dist/
+.vite/
+*.local
+apps/desktop/src-tauri/binaries/
+apps/desktop/src-tauri/target/
+
+# === Python / PyInstaller worker ===
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+workers/*/build/
+workers/*/dist/
+
+# === Log dan state lokal ===
+logs/
+*.log
+dev-state/
+
+# === OS dan editor ===
+Thumbs.db
+Desktop.ini
+.DS_Store
+.idea/
+.vscode/
