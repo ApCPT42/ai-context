@@ -6,8 +6,10 @@ Program ini menjalankan satu query dari `query.txt` dan menyimpan hasilnya ke `o
 
 1. Ekstrak ZIP dan pastikan Python 3.11 atau lebih baru tersedia melalui `py` atau `python`.
 2. Klik dua kali `run.bat`. Saat pertama dijalankan, file ini membuat `.venv`, memasang dependensi dari PyPI, lalu menyalin `.env.example` ke `.env` jika diperlukan.
-3. Pilih `1` untuk CSV, `2` untuk Excel (`.xlsx`), atau `3` untuk JSON. Konfigurasi bawaan menjalankan query contoh dengan SQLite di memori.
+3. Pilih `1` untuk CSV, `2` untuk Excel (`.xlsx`), atau `3` untuk JSON. Konfigurasi bawaan memakai SQLite di memori.
 4. Buka folder `output/` untuk mengambil file. Nama file memuat waktu ekspor dan kode unik.
+
+> **Demo SQLite hanya berjalan jika `query.txt` cocok dengan database di `DATABASE_URL`.** `.env.example` memakai SQLite di memori, sedangkan `query.txt` saat ini berisi SQL Oracle, jadi ekspor akan gagal. Untuk demo, isi `query.txt` dengan SQL yang cocok untuk SQLite, misalnya `SELECT 1 AS ID;`. Untuk data sungguhan, ubah `DATABASE_URL` ke database Anda dan isi `query.txt` dengan query untuk database itu.
 
 Terminal menampilkan indikator saat query berjalan dan saat program mengambil serta menulis hasil. Selama ekspor, jumlah baris bertambah setiap kali baris selesai diproses. **Total runtime** dihitung mulai dari pemanggilan query setelah koneksi terbuka sampai file selesai disimpan.
 
@@ -44,7 +46,7 @@ Untuk database lain, gunakan URL SQLAlchemy dan pasang driver yang sesuai di `.v
 | Pilihan | Hasil |
 | --- | --- |
 | `1` CSV | UTF-8 dengan BOM dan pemisah koma. `NULL` ditulis sebagai kolom kosong. |
-| `2` Excel | File `.xlsx` dengan header dan satu sheet. Angka berpresisi tinggi disimpan sebagai teks untuk menjaga digitnya. |
+| `2` Excel | File `.xlsx` dengan dua sheet. Sheet `Hasil Query` berisi header (baris pertama dibekukan) dan data; sheet `Query` berisi teks SQL yang dijalankan. Angka berpresisi tinggi disimpan sebagai teks untuk menjaga digitnya. |
 | `3` JSON | Array objek dengan nama kolom sebagai key. Beri alias unik pada setiap kolom. `NULL` menjadi `null` dan nilai desimal ditulis sebagai string untuk menjaga presisi. |
 
 Tanggal dan waktu diekspor sebagai teks ISO 8601. File `.env`, `.venv/`, dan hasil ekspor sudah dimasukkan ke `.gitignore`.
