@@ -1,0 +1,30 @@
+//! File Conversion 4LLM.
+//!
+//! Stage 1 converts UTF-8 or UTF-16 text files (`.txt`, `.md`, `.markdown`)
+//! into a deterministic output package:
+//!
+//! ```text
+//! <output>/<source-stem>__<task-id>/
+//! ├── README.md
+//! ├── manifest.json
+//! └── content.md
+//! ```
+//!
+//! The source file is never modified. A package is written in a staging
+//! folder inside the output folder and published with one rename, so a
+//! failed conversion leaves no half-written package.
+
+mod converters;
+mod detector;
+mod dispatcher;
+mod error;
+mod manifest;
+mod staging;
+mod text;
+
+pub use detector::{Detection, Format, detect_file};
+pub use dispatcher::{ConversionOutcome, ConvertRequest, MAX_INPUT_BYTES, convert};
+pub use error::ConvertError;
+pub use manifest::{
+    Artifact, EngineInfo, Manifest, Mode, SourceInfo, Status, Warning, sha256_hex,
+};
