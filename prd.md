@@ -4,7 +4,7 @@
 **Target:** Windows desktop (x64 first)  
 **Repository:** `ai-context`  
 **Product:** AI Context (working name)  
-**Revision:** 1.0 — 2026-12-10  
+**Revision:** 1.1 — 2026-12-10 (revisi: user bebas memilih direktori input dan output)  
 **Document language:** Indonesian; identifiers, API contracts, and code in English.
 
 ## 1. Mandat untuk coding agent
@@ -16,6 +16,7 @@ Dokumen ini merupakan PRD dan handoff desain, bukan bukti bahwa arsitektur telah
 ### Aturan kerja wajib
 
 - **DILARANG mengakses drive E:** termasuk membaca, menulis, listing, glob, scanning, discovery, mengikuti symlink/junction, mengakses target shortcut, atau menjalankan command yang dapat menyentuh drive tersebut. Jangan enumerate seluruh drive. Batasi pekerjaan ke repository yang diizinkan dan direktori build/toolchain yang relevan; validasi juga canonical path/reparse point sebelum akses. Jika suatu dependency atau input menunjuk ke lokasi terlarang, hentikan operasi tersebut dan laporkan, tanpa mencoba membaca target. Jangan melonggarkan aturan ini.
+- Batas drive E: di atas hanya untuk coding agent dan pengujian yang dijalankannya. Batas itu bukan batas aplikasi: aplikasi desktop wajib mengizinkan user memilih file dan folder di drive mana pun (lihat APP-11).
 - Inspect repository dari working directory yang diberikan, bukan dari lokasi yang ditebak. Periksa `git status`, branch, dan panduan repository (`AGENTS.md`, README, dan aturan lain yang tersedia). Jangan menghapus atau menimpa perubahan pengguna. Buat branch kerja sesuai konvensi repo; jangan push atau merge tanpa instruksi.
 - Pertahankan CLI SQL exporter yang sekarang tetap berfungsi. Tidak perlu rewrite seluruh exporter ke Rust untuk MVP.
 - Jangan membuat koneksi database production, melakukan DDL/DML, atau menggunakan credential asli untuk testing tanpa persetujuan. Gunakan SQLite dan fixture sintetis sebagai baseline.
@@ -76,6 +77,7 @@ Rujukan source: `export_query.py` fungsi `make_engine`, `export_value`, `cell_va
 4. Reuse business logic existing dan menjaga kompatibilitas Oracle 11g Release 2 (11.2) sebagai kebutuhan utama.
 5. Tidak mewajibkan user mengaktifkan `.venv`, menjalankan Vite, terminal, HTTP backend, atau Windows Service.
 6. UI responsif, progress nyata, cancellation, error yang actionable, dan output yang tidak menimpa file existing.
+7. User bebas memilih file input dan folder output di direktori mana pun, di drive mana pun. Aplikasi tidak mengunci ke folder tertentu.
 
 ### 3.2 Prioritas
 
@@ -131,7 +133,7 @@ Frontend tidak memiliki akses filesystem atau database secara bebas. Semua opera
 | Layer | Tanggung jawab |
 |---|---|
 | Vue | UI, routing, forms, editor, status, user confirmation, display bounded previews |
-| Rust core | Validasi path, task lifecycle, dispatch, config, credential access, process lifecycle, progress bridge, publish output, local history, security boundaries |
+| Rust core | Validasi path (keamanan dan bentuk path, bukan pembatasan direktori), task lifecycle, dispatch, config, credential access, process lifecycle, progress bridge, publish output, local history, security boundaries |
 | Rust converter | File detection, extraction, normalized intermediate representation, CSV/JSON/MD/image output, metadata, warnings |
 | Python SQL worker | SQLAlchemy, driver setup, query execution, fetching, serialization, staging export, cancellation hooks |
 | Optional Python doc worker | Fallback complex layouts/OCR/Office extraction berdasarkan capability yang teruji |
@@ -173,14 +175,15 @@ Aplikasi memiliki tepat dua menu utama pada sidebar: **File Conversion 4LLM** da
 |---|---|
 | APP-01 | Launch satu executable utama; tidak membutuhkan terminal atau dev server. |
 | APP-02 | Kedua menu dapat dibuka tanpa menjalankan engine/worker sampai user memulai task. |
-| APP-03 | File/folder picker dan drag-and-drop; pilihan eksplisit input/output; tidak ada scanning drive otomatis. |
+| APP-03 | File/folder picker dan drag-and-drop; pilihan eksplisit input/output; semua direktori di semua drive dapat dipilih; tidak ada scanning drive otomatis. |
 | APP-04 | Task progress, elapsed time, status, cancellation, warnings, dan hasil yang dapat dibuka. |
 | APP-05 | UI tetap responsif saat query/OCR/conversion berlangsung; batasi parallel jobs dan preview. |
 | APP-06 | Error tidak menampilkan password, DSN rahasia, query payload sensitif, atau stack trace mentah ke user. |
 | APP-07 | Settings per-user, optional history metadata, pilihan hapus history; jangan simpan query/data mentah secara default. |
-| APP-08 | File original tidak diubah, file output tidak overwrite, cleanup partial output, pastikan lokasi diizinkan. |
+| APP-08 | File original tidak diubah, file output tidak overwrite, cleanup partial output. Tidak ada daftar folder yang diizinkan; lokasi output mana pun yang dipilih user diterima. |
 | APP-09 | Tutup aplikasi saat task aktif meminta pilihan cancel atau tetap terbuka; tidak meninggalkan worker/service orphan. |
 | APP-10 | Capability diagnostics: WebView2, Oracle client, optional converters/OCR; fitur yang tidak tersedia diberi alasan dan alternatif. |
+| APP-11 | User bebas mengunggah (memilih input) dan mengunduh (memilih output) file dari/di direktori mana pun, termasuk drive selain C:. Aplikasi tidak memblokir drive atau folder tertentu. Yang divalidasi hanya bahwa path dipilih user dan tidak menunjuk ke lokasi yang tidak dapat ditulis. |
 
 ## 7. Modul File Conversion 4LLM (greenfield)
 
@@ -284,7 +287,7 @@ Contoh schema manifest v1 (illustrative):
 | FC-04 | Manifest dapat diparse, semua artifact paths relatif dan valid, status mencerminkan warning, file sumber tidak berubah (hash compare). |
 | FC-05 | Batch campuran melanjutkan file lain ketika satu input malformed. |
 | FC-06 | Cancel tidak meninggalkan paket yang terlihat sukses; temporary data dibersihkan atau ditandai untuk recovery. |
-| FC-07 | Tidak membuka URL/remote image, menjalankan macro, atau membaca path di luar scope user. |
+| FC-07 | Tidak membuka URL/remote image, menjalankan macro, atau membaca path yang tidak dipilih user. Direktori mana pun boleh dipakai asalkan user memilihnya. |
 | FC-08 | Offline conversion berjalan dengan model/resource yang sudah dibundel; jika belum tersedia, beri error actionable, bukan silent network download. |
 
 ## 8. Modul SQL Query Exporter (existing integration)
@@ -299,7 +302,7 @@ Contoh schema manifest v1 (illustrative):
 | SQL-04 | Streaming default dengan bounded memory; tampilkan fase connect, execute, fetch/export, publish, completed. Saat row count tidak diketahui gunakan spinner/indeterminate + rows + runtime; jangan menampilkan persentase fiktif atau melakukan COUNT query tambahan secara default. |
 | SQL-05 | Optional exact export-phase percentage melalui spool yang bounded, sesuai existing; tampilkan biaya disk jika diperlukan. |
 | SQL-06 | Cancel/timeout melalui driver yang mendukung, rollback/close, kemudian terminate worker jika melewati grace period. Beri status jelas bila penghentian server-side belum dapat dipastikan. |
-| SQL-07 | Output destination pilihan user; unique filename; staging pada volume yang sama; publish setelah success dan tidak overwrite. |
+| SQL-07 | Output destination pilihan user di direktori mana pun; unique filename; staging pada volume yang sama; publish setelah success dan tidak overwrite. |
 | SQL-08 | Optional bounded preview (opt-in, limit rows/bytes); jangan kirim seluruh result set ke frontend atau lewat JSONL event stream. |
 | SQL-09 | Query dan export berjalan dengan least-privilege database account. Jangan bergantung pada regex SELECT/WITH sebagai jaminan read-only. |
 | SQL-10 | Error database ditampilkan dengan pesan yang di-redact dan informasi actionable; jangan mencatat secret/SQL sensitif secara default. |
@@ -556,7 +559,7 @@ Writable settings/history/logs berada di per-user application data directory; ou
 
 | Risiko | Mitigasi |
 |---|---|
-| Akses filesystem di luar izin | Canonical allowlist, explicit selections, reject drive E dan reparse/junction escapes, no broad shell permission |
+| Akses filesystem di luar pilihan user | Pilihan eksplisit user sebagai satu-satunya batas; tanpa allowlist folder sehingga direktori mana pun dapat dipilih; validasi canonical path untuk menolak reparse/junction escape ke luar target pilihan; no broad shell permission |
 | ZIP bomb / path traversal | Decompression/file-count limits, safe entry paths, no extraction outside staging, reject unsafe symlinks/absolute paths |
 | Malformed documents | Parser limits, optional worker isolation, timeout, resource caps, reject unsupported encrypted inputs atau explicit password flow |
 | HTML/XML injection / XXE | Sanitize previews, escape content, disable external entities/resource loads; never execute script/macro |
@@ -582,7 +585,7 @@ Use deterministic synthetic/redacted fixtures and golden outputs. Compare semant
 | Export parity | SQLite fixture and golden CSV/XLSX/JSON, Decimal, NULL, ISO dates, Unicode, newline/quotes, duplicate aliases, CLOB/BLOB on approved Oracle test |
 | Database performance | 100k/1M rows, stream vs spool, rows/sec, elapsed, peak RSS, temp disk, driver errors, timeout/cancel |
 | Conversion performance | PDF 100 pages, batch 1k small fixtures, peak RSS, CPU, throughput, failure rate, output completeness and reading order |
-| Security | Unauthorized path rejection incl. mocked prohibited-volume resolution (do not actually access it), traversal, ZIP bomb bounded fixture, malicious HTML, XXE, unsafe SQL, credential redaction |
+| Security | Path mana pun yang dipilih user diterima (uji folder sementara di tiap volume yang tersedia), penolakan hanya untuk path yang tidak dipilih dan traversal di dalam arsip, ZIP bomb bounded fixture, malicious HTML, XXE, unsafe SQL, credential redaction |
 | IPC/task | Protocol schema validation, malformed event, crash, no terminal event, broken pipe, cancel race, app shutdown, task ID isolation |
 | Packaging | Clean Windows VM, offline, no manual services, paths with spaces, missing optional components, update/uninstall |
 
@@ -593,7 +596,7 @@ Benchmark methodology: record OS/CPU/RAM/disk, library versions, input fixture h
 | Phase | Scope | Exit criteria |
 |---|---|---|
 | 0 — Discovery / PoC | Inspect allowed repo, current requirements and tooling; baseline CLI fixtures; test Tauri release + minimal Python sidecar; PoC Kreuzberg/Calamine on Windows; license/dependency matrix | Document verified capabilities and blockers; choose pinned stack; show release app launching worker offline; no repo changes outside authorized scope |
-| 1 — Desktop foundation | Vue/Tauri shell, two menus, typed IPC, path guard, settings, task lifecycle, basic logs | `tauri dev` and release shell open; both routes work; task start/cancel mock tested |
+| 1 — Desktop foundation | Vue/Tauri shell, two menus, typed IPC, path validation tanpa batas direktori, settings, task lifecycle, basic logs | `tauri dev` and release shell open; both routes work; task start/cancel mock tested |
 | 2 — SQL integration | Extract reusable service, preserve CLI, SQLite GUI export, Oracle profile/test diagnostics, CSV/XLSX/JSON, progress/cancel | SQL-AC baseline and parity tests pass; Oracle compatibility verified or explicitly blocked; no plaintext credentials |
 | 3 — Converter core | Rust dispatcher, format adapters, manifest, Markdown/CSV/JSON/image extraction, batch processing | Core formats tested individually; valid manifests, no overwrite, warnings on unsupported features |
 | 4 — Advanced capabilities | XLSX chart/formula/media mapping, optional OCR, PDF layout fallback, legacy Office, optional render worker | Capability matrix updated; fixture accuracy validated; partial status honest; no unwanted downloads |
@@ -609,7 +612,7 @@ Agent should begin with phase 0 and implement in small commits/branches followin
 - [ ] Original SQL CLI is still usable and regression tests demonstrate equivalent output on fixtures.
 - [ ] CSV, XLSX and JSON export meet baseline and correctness requirements; Oracle 11.2 actual test status documented honestly.
 - [ ] File Conversion 4LLM supports the validated core formats with content-aware artifacts and manifest; any missing visual, legacy or OCR features explicitly reported.
-- [ ] All input/output paths validated; prohibited filesystem scope never accessed; no broad scanning or arbitrary shell execution.
+- [ ] All input/output paths validated; user can pick any folder on any drive and the app accepts it; no broad scanning or arbitrary shell execution.
 - [ ] Progress honest, cancel tested, UI responsive, no orphan worker on close, no overwrite or misleading partial result.
 - [ ] No data/credentials sent to cloud; no secret material in logs or Git; read-only account guidance and limits documented.
 - [ ] Installer and offline runtime tested on a clean Windows x64 environment with necessary bundled prerequisites.
@@ -624,7 +627,8 @@ Agent should begin with phase 0 and implement in small commits/branches followin
 - `file-conversion-4LLM` is currently empty; implement from scratch.
 - SQL exporter already exists in Python, with the behavior summarized in section 2.
 - Production user should not need to start Vite or activate `.venv` manually.
-- Never access drive E.
+- Never access drive E (aturan untuk coding agent, bukan untuk aplikasi).
+- User bebas mengunggah dan mengunduh file dari/di direktori mana pun. Tidak ada pembatasan folder atau drive di aplikasi (APP-11).
 
 ### Proposed design defaults (not individually approved by user)
 
