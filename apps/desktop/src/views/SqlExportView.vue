@@ -1,3 +1,7 @@
+<script setup lang="ts">
+import SqlExportPanel from "../components/SqlExportPanel.vue";
+</script>
+
 <template>
   <section>
     <header class="page-header">
@@ -5,7 +9,12 @@
       <p>Jalankan satu query read-only dan ekspor hasilnya tanpa menahan seluruh data di memori.</p>
     </header>
 
-    <p class="notice">Tahap ini baru kerangka aplikasi. Worker SQL belum terhubung.</p>
+    <p class="notice">
+      Tahap ini mendukung SQLite dari file yang Anda pilih. Oracle 11.2 sudah dirancang, tetapi
+      belum diuji (not verified). Password tidak disimpan dan tidak dikirim lewat argumen proses.
+    </p>
+
+    <SqlExportPanel />
 
     <div class="panel">
       <h2>Format hasil</h2>
@@ -13,15 +22,6 @@
         <li>CSV: UTF-8 dengan BOM, pemisah koma, NULL sebagai kolom kosong</li>
         <li>XLSX: sheet <code>Hasil Query</code> dan sheet <code>Query</code></li>
         <li>JSON: array objek, angka desimal disimpan sebagai string</li>
-      </ul>
-    </div>
-
-    <div class="panel">
-      <h2>Database</h2>
-      <ul>
-        <li>Oracle Database 11g Release 2 dengan Instant Client 19 (Thick mode)</li>
-        <li>SQLite untuk demo dan pengujian otomatis</li>
-        <li>Akun database harus punya hak baca saja</li>
       </ul>
     </div>
   </section>

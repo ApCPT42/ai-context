@@ -1,3 +1,7 @@
+<script setup lang="ts">
+import TaskPanel from "../components/TaskPanel.vue";
+</script>
+
 <template>
   <section>
     <header class="page-header">
@@ -5,7 +9,10 @@
       <p>Ubah dokumen menjadi paket konteks AI: Markdown, tabel CSV, gambar, dan manifest.</p>
     </header>
 
-    <p class="notice">Tahap ini baru kerangka aplikasi. Mesin konversi belum terhubung.</p>
+    <p class="notice">
+      Mesin konversi belum terhubung. Panel uji di bawah memakai task palsu untuk membuktikan IPC
+      dan siklus start/cancel.
+    </p>
 
     <div class="panel">
       <h2>Format yang direncanakan</h2>
@@ -24,5 +31,7 @@
         <li>File sumber tidak diubah, dan file output tidak menimpa file lama</li>
       </ul>
     </div>
+
+    <TaskPanel kind="conversion" start-label="Mulai task palsu konversi" />
   </section>
 </template>

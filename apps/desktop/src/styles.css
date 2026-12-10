@@ -151,3 +151,154 @@ code {
   background: #f1f4f7;
   border-radius: 4px;
 }
+
+.panel-note {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: #5b6773;
+}
+
+.field {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin-top: 10px;
+}
+
+.path-input {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+  background: #ffffff;
+  border: 1px solid #cfd6dd;
+  border-radius: 8px;
+}
+
+.path-input:disabled {
+  color: #6b7784;
+  background: #f6f8fa;
+}
+
+.field-column {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.field-label {
+  font-size: 13px;
+  color: #3c4854;
+}
+
+.query-input {
+  width: 100%;
+  padding: 10px 12px;
+  font-family: Consolas, ui-monospace, monospace;
+  font-size: 13px;
+  line-height: 1.5;
+  color: inherit;
+  background: #ffffff;
+  border: 1px solid #cfd6dd;
+  border-radius: 8px;
+  resize: vertical;
+}
+
+.query-input:disabled {
+  color: #6b7784;
+  background: #f6f8fa;
+}
+
+.inline-field {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  color: #3c4854;
+}
+
+.select {
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: inherit;
+  background: #ffffff;
+  border: 1px solid #cfd6dd;
+  border-radius: 8px;
+}
+
+.button {
+  padding: 8px 14px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1c3d6e;
+  background: #eef4fd;
+  border: 1px solid #c9dcf8;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.button:hover:not(:disabled) {
+  background: #e2ecfd;
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.button-primary {
+  color: #ffffff;
+  background: #2563b8;
+  border-color: #2563b8;
+}
+
+.button-primary:hover:not(:disabled) {
+  background: #1f56a1;
+}
+
+.status-line {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: #3c4854;
+}
+
+.progress {
+  height: 8px;
+  margin-top: 12px;
+  background: #eaeef2;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.progress-bar {
+  height: 100%;
+  background: #2563b8;
+  transition: width 0.2s ease;
+}
+
+.meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: #6b7784;
+}
+
+.error-text {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: #8a1c1c;
+}
+
+.artifacts {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: #3c4854;
+}

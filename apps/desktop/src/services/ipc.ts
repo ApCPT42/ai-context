@@ -1,0 +1,123 @@
+// Typed adapter for the Rust commands. The types mirror
+// `src-tauri/src/types.rs`; field names stay snake_case like the Rust structs.
+import { Channel, invoke } from "@tauri-apps/api/core";
+import { open } from "@tauri-apps/plugin-dialog";
+
+export type TaskKind = "conversion" | "sql_export";
+export type TaskPhase =
+  | "queued"
+  | "connect"
+  | "execute"
+  | "fetch_export"
+  | "publish";
+export type TaskStatus =
+  | "queued"
+  | "running"
+  | "cancelling"
+  | "succeeded"
+  | "failed"
+  | "cancelled";
+
+export interface TaskRequest {
+  kind: TaskKind;
+  /** Absolute path to any folder the user picked. The app has no allowlist. */
+  output_dir: string;
+  sources?: string[];
+  label?: string;
+  /** csv, xlsx or json. Only used by sql_export. */
+  format?: string;
+  /** One SELECT or WITH query. Only used by sql_export. */
+  sql?: string;
+  /** Absolute path to a SQLite file. Only used by sql_export. */
+  database_path?: string;
+}
+
+export interface ArtifactRef {
+  kind: string;
+  path: string;
+}
+
+export interface TaskSnapshot {
+  task_id: string;
+  kind: TaskKind;
+  status: TaskStatus;
+  phase: TaskPhase;
+  output_dir: string;
+  rows: number;
+  total_rows: number | null;
+  percent: number | null;
+  elapsed_ms: number;
+  message: string | null;
+  artifacts: ArtifactRef[];
+}
+
+export interface IpcError {
+  code: string;
+  message: string;
+}
+
+export type TaskEvent =
+  | { event: "started"; task_id: string; seq: number; kind: TaskKind; phase: TaskPhase }
+  | {
+      event: "progress";
+      task_id: string;
+      seq: number;
+      phase: TaskPhase;
+      rows: number | null;
+      total_rows: number | null;
+      percent: number | null;
+      elapsed_ms: number;
+    }
+  | { event: "completed"; task_id: string; seq: number; elapsed_ms: number; artifacts: ArtifactRef[] }
+  | { event: "cancelled"; task_id: string; seq: number; elapsed_ms: number }
+  | { event: "failed"; task_id: string; seq: number; code: string; message: string };
+
+export function isIpcError(value: unknown): value is IpcError {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const candidate = value as Partial<IpcError>;
+  return typeof candidate.code === "string" && typeof candidate.message === "string";
+}
+
+/** Read a command error without echoing a raw object to the user. */
+export function describeIpcError(value: unknown): string {
+  return isIpcError(value) ? value.message : String(value);
+}
+
+/** Open the native folder picker. Any folder on any drive can be chosen. */
+export async function pickDirectory(title: string): Promise<string | null> {
+  const selected = await open({ directory: true, multiple: false, title });
+  return typeof selected === "string" ? selected : null;
+}
+
+/** Open the native file picker. Any file on any drive can be chosen. */
+export async function pickFile(
+  title: string,
+  extensions: string[],
+): Promise<string | null> {
+  const selected = await open({
+    directory: false,
+    multiple: false,
+    title,
+    filters: [{ name: "Database", extensions }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function startTask(
+  request: TaskRequest,
+  onEvent: (event: TaskEvent) => void,
+): Promise<TaskSnapshot> {
+  const channel = new Channel<TaskEvent>();
+  channel.onmessage = onEvent;
+  return invoke<TaskSnapshot>("start_task", { request, channel });
+}
+
+export async function cancelTask(taskId: string): Promise<void> {
+  return invoke<void>("cancel_task", { taskId });
+}
+
+export async function getTask(taskId: string): Promise<TaskSnapshot> {
+  return invoke<TaskSnapshot>("get_task", { taskId });
+}
