@@ -3,7 +3,19 @@ import { computed, ref } from "vue";
 import { describeIpcError, pickDirectory, pickFiles, type FileStatus } from "../services/ipc";
 import { useTask } from "../composables/useTask";
 
-const SUPPORTED_EXTENSIONS = ["txt", "md", "markdown", "csv", "json", "xml", "xlsx"];
+const SUPPORTED_EXTENSIONS = [
+  "txt",
+  "md",
+  "markdown",
+  "csv",
+  "json",
+  "xml",
+  "html",
+  "htm",
+  "docx",
+  "pptx",
+  "xlsx",
+];
 
 const outputDir = ref("");
 const sources = ref<string[]>([]);
@@ -139,7 +151,7 @@ async function run() {
   <div class="panel">
     <h2>Konversi file</h2>
     <p class="panel-note">
-      Pilih file TXT, Markdown, CSV, JSON, XML, atau XLSX. Setiap file menjadi satu paket di folder
+      Pilih file TXT, Markdown, HTML, DOCX, PPTX, CSV, JSON, XML, atau XLSX. Setiap file menjadi satu paket di folder
       output. File sumber tidak diubah, dan paket lama tidak ditimpa.
     </p>
 

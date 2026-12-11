@@ -1,0 +1,543 @@
+use std::collections::HashMap;
+use std::io::Cursor;
+
+use zip::ZipArchive;
+
+use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
+use crate::error::ConvertError;
+use crate::ooxml::{self, MediaStore};
+use crate::xmltree::{self, Element, Node};
+
+/// Convert one PPTX presentation into Markdown per slide, tables, and images.
+pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
+    let mut zip = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| invalid(&format!("file is not a readable ZIP archive: {error}")))?;
+
+    let presentation_xml = ooxml::part_text(&mut zip, "ppt/presentation.xml")
+        .map_err(|error| invalid(&error))?
+        .ok_or_else(|| invalid("ppt/presentation.xml is missing; this is not a PPTX file"))?;
+    let presentation = xmltree::parse(&presentation_xml)
+        .map_err(|error| invalid(&format!("ppt/presentation.xml is not valid XML: {error}")))?;
+    let rels = ooxml::relationships(&mut zip, "ppt/presentation.xml")
+        .map_err(|error| invalid(&error))?;
+
+    let mut slide_parts = Vec::new();
+    if let Some(list) = presentation.child("presentation").and_then(|value| value.child("sldIdLst")) {
+        for slide in list.children_named("sldId") {
+            let Some(id) = slide.attr("r:id").or_else(|| slide.attr_local("id")) else {
+                continue;
+            };
+            if let Some(rel) = rels.get(id) {
+                if let Some(part) = ooxml::resolve_target("ppt/presentation.xml", &rel.target) {
+                    slide_parts.push(part);
+                }
+            }
+        }
+    }
+    if slide_parts.is_empty() {
+        return Err(invalid("the presentation has no slides"));
+    }
+
+    let mut renderer = Renderer {
+        media: MediaStore::default(),
+        slides: Vec::new(),
+        charts: 0,
+        embedded: 0,
+        merged_cells: false,
+        missing_images: 0,
+    };
+
+    for part in &slide_parts {
+        let xml = ooxml::part_text(&mut zip, part)
+            .map_err(|error| invalid(&error))?
+            .ok_or_else(|| invalid(&format!("slide part '{part}' is missing")))?;
+        let root = xmltree::parse(&xml)
+            .map_err(|error| invalid(&format!("slide '{part}' is not valid XML: {error}")))?;
+        let slide_rels =
+            ooxml::relationships(&mut zip, part).map_err(|error| invalid(&error))?;
+
+        let mut slide = Slide::default();
+        if let Some(tree) = root
+            .child("sld")
+            .and_then(|value| value.child("cSld"))
+            .and_then(|value| value.child("spTree"))
+        {
+            renderer.tree(&mut zip, part, tree, &slide_rels, &mut slide)?;
+        }
+
+        if let Some(notes_part) = slide_rels
+            .values()
+            .find(|rel| rel.kind.ends_with("/notesSlide"))
+            .and_then(|rel| ooxml::resolve_target(part, &rel.target))
+        {
+            slide.notes = read_notes(&mut zip, &notes_part)?;
+        }
+
+        renderer.slides.push(slide);
+    }
+
+    let mut warnings = Vec::new();
+    if renderer.charts > 0 {
+        warnings.push(warning(
+            "CHARTS_NOT_EXTRACTED",
+            &format!(
+                "{} chart(s) are not extracted; their slide text is kept.",
+                renderer.charts
+            ),
+        ));
+    }
+    if renderer.embedded > 0 {
+        warnings.push(warning(
+            "EMBEDDED_OBJECTS_SKIPPED",
+            &format!(
+                "{} embedded object(s) were not extracted.",
+                renderer.embedded
+            ),
+        ));
+    }
+    if renderer.media.skipped > 0 {
+        warnings.push(warning(
+            "MEDIA_TYPE_SKIPPED",
+            &format!(
+                "{} embedded media file(s) have a type this stage does not copy.",
+                renderer.media.skipped
+            ),
+        ));
+    }
+    if renderer.missing_images > 0 {
+        warnings.push(warning(
+            "IMAGE_NOT_EXTRACTED",
+            &format!(
+                "{} image reference(s) could not be resolved inside the presentation.",
+                renderer.missing_images
+            ),
+        ));
+    }
+    if renderer.merged_cells {
+        warnings.push(warning(
+            "MERGED_CELLS_FLATTENED",
+            "Merged table cells are written as separate cells; merge ranges are not kept.",
+        ));
+    }
+    if zip.file_names().any(|name| name == "ppt/vbaProject.bin") {
+        warnings.push(warning(
+            "MACROS_IGNORED",
+            "The presentation contains macros. They were not read or run.",
+        ));
+    }
+    if zip.file_names().any(|name| name.starts_with("ppt/comments/")) {
+        warnings.push(warning(
+            "COMMENTS_NOT_EXTRACTED",
+            "The presentation has comments; this stage does not extract them.",
+        ));
+    }
+
+    let mut files = Vec::new();
+    let mut artifacts = Vec::new();
+    let mut content = String::new();
+    let mut text_found = false;
+
+    for (index, slide) in renderer.slides.iter().enumerate() {
+        let number = index + 1;
+        let mut markdown = format!("# Slide {number}\n");
+        if let Some(title) = slide.title.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+            markdown.push_str(&format!("\n## {title}\n"));
+            text_found = true;
+        }
+        if !slide.blocks.is_empty() {
+            markdown.push('\n');
+            markdown.push_str(&slide.blocks.join("\n\n"));
+            markdown.push('\n');
+            text_found = true;
+        }
+        if !slide.notes.is_empty() {
+            markdown.push_str("\n### Notes\n\n");
+            markdown.push_str(&slide.notes.join("\n\n"));
+            markdown.push('\n');
+            text_found = true;
+        }
+
+        let path = format!("slides/slide_{number:02}.md");
+        files.push(OutputFile {
+            path: path.clone(),
+            bytes: markdown.clone().into_bytes(),
+        });
+        artifacts.push(artifact("slide", &path));
+
+        if number > 1 {
+            content.push_str("\n\n");
+        }
+        content.push_str(&markdown);
+    }
+
+    files.insert(
+        0,
+        OutputFile {
+            path: "content.md".to_string(),
+            bytes: content.into_bytes(),
+        },
+    );
+    artifacts.insert(0, artifact("content", "content.md"));
+
+    let images: Vec<String> = renderer
+        .media
+        .files
+        .iter()
+        .map(|file| file.path.clone())
+        .collect();
+    for path in &images {
+        artifacts.push(artifact("image", path));
+    }
+    files.extend(renderer.media.files);
+
+    if !text_found {
+        warnings.push(warning(
+            "NO_TEXT",
+            "No narrative text was found in the presentation.",
+        ));
+    }
+
+    let summary = vec![format!(
+        "Presentation: {} slides, {} images.",
+        renderer.slides.len(),
+        images.len()
+    )];
+
+    Ok(Converted {
+        files,
+        artifacts,
+        warnings,
+        summary,
+    })
+}
+
+#[derive(Default)]
+struct Slide {
+    title: Option<String>,
+    blocks: Vec<String>,
+    notes: Vec<String>,
+}
+
+struct Renderer {
+    media: MediaStore,
+    slides: Vec<Slide>,
+    charts: usize,
+    embedded: usize,
+    merged_cells: bool,
+    missing_images: usize,
+}
+
+impl Renderer {
+    fn tree(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        part: &str,
+        tree: &Element,
+        rels: &HashMap<String, ooxml::Relationship>,
+        slide: &mut Slide,
+    ) -> Result<(), ConvertError> {
+        for node in &tree.children {
+            let Node::Element(element) = node else {
+                continue;
+            };
+            match element.name.as_str() {
+                "sp" => self.shape(zip, part, rels, element, slide)?,
+                "pic" => self.picture(zip, part, rels, element, slide)?,
+                "graphicFrame" => self.graphic_frame(zip, element, slide)?,
+                "grpSp" => self.tree(zip, part, element, rels, slide)?,
+                "AlternateContent" => {
+                    let choice = element
+                        .child("Choice")
+                        .or_else(|| element.child("Fallback"));
+                    if let Some(choice) = choice {
+                        self.tree(zip, part, choice, rels, slide)?;
+                    }
+                }
+                "contentPart" | "oleObj" => self.embedded += 1,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn shape(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        part: &str,
+        rels: &HashMap<String, ooxml::Relationship>,
+        shape: &Element,
+        slide: &mut Slide,
+    ) -> Result<(), ConvertError> {
+        let placeholder = shape
+            .child("nvSpPr")
+            .and_then(|value| value.child("nvPr"))
+            .and_then(|value| value.child("ph"))
+            .and_then(|value| value.attr("type"));
+        let is_title = matches!(placeholder, Some("title" | "ctrTitle"));
+
+        let Some(body) = shape.child("txBody") else {
+            return Ok(());
+        };
+
+        for paragraph in body.children_named("p") {
+            let text = paragraph_text(zip, part, rels, paragraph, &mut self.media, &mut self.missing_images)?;
+            let text = text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            if is_title && slide.title.is_none() {
+                slide.title = Some(text.to_string());
+                continue;
+            }
+            let properties = paragraph.child("pPr");
+            let level = properties
+                .and_then(|value| value.attr("lvl"))
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(0);
+            let marker = if properties.is_some_and(|value| {
+                value.child("buAutoNum").is_some()
+            }) {
+                "1."
+            } else if properties.is_some_and(|value| value.child("buChar").is_some()) {
+                "-"
+            } else if level > 0 {
+                "-"
+            } else {
+                ""
+            };
+            let block = if marker.is_empty() {
+                text.to_string()
+            } else {
+                format!("{}{marker} {text}", "  ".repeat(level))
+            };
+            slide.blocks.push(block);
+        }
+        Ok(())
+    }
+
+    fn picture(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        part: &str,
+        rels: &HashMap<String, ooxml::Relationship>,
+        picture: &Element,
+        slide: &mut Slide,
+    ) -> Result<(), ConvertError> {
+        let mut embed: Option<String> = None;
+        let mut link: Option<String> = None;
+        let mut alt = String::new();
+        picture.walk(&mut |element| match element.name.as_str() {
+            "blip" => {
+                if embed.is_none() {
+                    embed = element.attr("embed").map(str::to_string);
+                }
+                if link.is_none() {
+                    link = element.attr("link").map(str::to_string);
+                }
+            }
+            "cNvPr" => {
+                if let Some(value) = element.attr("descr") {
+                    alt = value.to_string();
+                }
+            }
+            _ => {}
+        });
+
+        if let Some(id) = embed {
+            let target = rels
+                .get(&id)
+                .and_then(|rel| ooxml::resolve_target(part, &rel.target));
+            let path = match target {
+                Some(image_part) => self.media.add(zip, &image_part).map_err(|error| invalid(&error))?,
+                None => None,
+            };
+            match path {
+                Some(path) => slide.blocks.push(format!("![{}]({path})", alt.trim())),
+                None => self.missing_images += 1,
+            }
+        } else if link.is_some_and(|target| {
+            !(target.starts_with("http://") || target.starts_with("https://"))
+        }) {
+            self.missing_images += 1;
+        }
+        Ok(())
+    }
+
+    fn graphic_frame(
+        &mut self,
+        _zip: &mut ZipArchive<Cursor<&[u8]>>,
+        frame: &Element,
+        slide: &mut Slide,
+    ) -> Result<(), ConvertError> {
+        if let Some(table) = find_element(frame, "tbl") {
+            let mut rows: Vec<Vec<String>> = Vec::new();
+            for row in table.children_named("tr") {
+                let mut cells = Vec::new();
+                for cell in row.children_named("tc") {
+                    if cell.attr("gridSpan").is_some()
+                        || cell.attr("rowSpan").is_some()
+                        || cell.attr("hMerge").is_some()
+                        || cell.attr("vMerge").is_some()
+                    {
+                        self.merged_cells = true;
+                    }
+                    let text = cell
+                        .child("txBody")
+                        .map(|body| {
+                            body.children_named("p")
+                                .map(|paragraph| paragraph.text())
+                                .map(|value| value.trim().to_string())
+                                .filter(|value| !value.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" ")
+                        })
+                        .unwrap_or_default();
+                    cells.push(text);
+                }
+                if !cells.is_empty() {
+                    rows.push(cells);
+                }
+            }
+            if !rows.is_empty() {
+                slide.blocks.push(markdown_table(&rows));
+            }
+        }
+        if find_element(frame, "chart").is_some() {
+            self.charts += 1;
+        }
+        if find_element(frame, "oleObj").is_some() {
+            self.embedded += 1;
+        }
+        Ok(())
+    }
+}
+
+fn paragraph_text(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    part: &str,
+    rels: &HashMap<String, ooxml::Relationship>,
+    paragraph: &Element,
+    media: &mut MediaStore,
+    missing_images: &mut usize,
+) -> Result<String, ConvertError> {
+    let mut out = String::new();
+    walk_paragraph(zip, part, rels, paragraph, &mut out, media, missing_images)?;
+    Ok(out)
+}
+
+fn walk_paragraph(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    part: &str,
+    rels: &HashMap<String, ooxml::Relationship>,
+    element: &Element,
+    out: &mut String,
+    media: &mut MediaStore,
+    missing_images: &mut usize,
+) -> Result<(), ConvertError> {
+    for node in &element.children {
+        match node {
+            Node::Text(text) => out.push_str(text),
+            Node::Element(child) => match child.name.as_str() {
+                "t" => out.push_str(&child.text()),
+                "br" => out.push('\n'),
+                "pPr" => {}
+                "r" => {
+                    let bold = child
+                        .child("rPr")
+                        .and_then(|value| value.attr("b"))
+                        .is_some_and(|value| value == "1" || value == "true");
+                    let mut inner = String::new();
+                    walk_paragraph(zip, part, rels, child, &mut inner, media, missing_images)?;
+                    if bold && !inner.trim().is_empty() {
+                        out.push_str(&format!("**{}**", inner));
+                    } else {
+                        out.push_str(&inner);
+                    }
+                }
+                "pic" => {
+                    let mut embed = None;
+                    child.walk(&mut |value| {
+                        if embed.is_none() && value.name == "blip" {
+                            embed = value.attr("embed").map(str::to_string);
+                        }
+                    });
+                    if let Some(id) = embed {
+                        let target = rels
+                            .get(&id)
+                            .and_then(|rel| ooxml::resolve_target(part, &rel.target));
+                        if let Some(image_part) = target {
+                            if let Some(path) = media
+                                .add(zip, &image_part)
+                                .map_err(|error| invalid(&error))?
+                            {
+                                out.push_str(&format!("![]({path})"));
+                                continue;
+                            }
+                        }
+                        *missing_images += 1;
+                    }
+                }
+                _ => walk_paragraph(zip, part, rels, child, out, media, missing_images)?,
+            },
+        }
+    }
+    Ok(())
+}
+
+fn read_notes(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    part: &str,
+) -> Result<Vec<String>, ConvertError> {
+    let Some(xml) = ooxml::part_text(zip, part).map_err(|error| invalid(&error))? else {
+        return Ok(Vec::new());
+    };
+    let root = xmltree::parse(&xml)
+        .map_err(|error| invalid(&format!("notes part '{part}' is not valid XML: {error}")))?;
+    let mut lines = Vec::new();
+    let mut shapes = Vec::new();
+    root.walk(&mut |element| {
+        if element.name == "sp" {
+            shapes.push(element);
+        }
+    });
+    for shape in shapes {
+        let placeholder = shape
+            .child("nvSpPr")
+            .and_then(|value| value.child("nvPr"))
+            .and_then(|value| value.child("ph"))
+            .and_then(|value| value.attr("type"));
+        if matches!(placeholder, Some("sldImg" | "sldNum" | "hdr" | "ftr" | "dt")) {
+            continue;
+        }
+        let Some(body) = shape.child("txBody") else {
+            continue;
+        };
+        for paragraph in body.children_named("p") {
+            let text = paragraph.text().trim().to_string();
+            if !text.is_empty() {
+                lines.push(text);
+            }
+        }
+    }
+    Ok(lines)
+}
+
+fn find_element<'a>(element: &'a Element, name: &str) -> Option<&'a Element> {
+    if element.name == name {
+        return Some(element);
+    }
+    for node in &element.children {
+        if let Node::Element(child) = node
+            && let Some(found) = find_element(child, name)
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn invalid(message: &str) -> ConvertError {
+    ConvertError::InvalidPptx {
+        message: message.to_string(),
+    }
+}

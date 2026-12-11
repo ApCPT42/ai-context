@@ -1,0 +1,255 @@
+use std::fs;
+use std::io::{Cursor, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use file_conversion_4llm::{ConvertRequest, Format, Manifest, Status, convert, detect_file};
+
+struct TempRoot {
+    path: PathBuf,
+}
+
+impl TempRoot {
+    fn new(tag: &str) -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "fc4llm-doc-test-{}-{tag}-{nanos}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+
+    fn output(&self) -> PathBuf {
+        let output = self.path.join("output");
+        fs::create_dir(&output).unwrap();
+        output
+    }
+
+    fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.path.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+}
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn read_manifest(package: &Path) -> Manifest {
+    let text = fs::read_to_string(package.join("manifest.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn package_bytes(parts: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored);
+    for (name, bytes) in parts {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+fn png() -> &'static [u8] {
+    b"\x89PNG\r\n\x1a\nfake-image-bytes"
+}
+
+fn docx() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<w:body>
+  <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Laporan</w:t></w:r></w:p>
+  <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Tebal</w:t></w:r><w:r><w:t xml:space="preserve"> biasa</w:t></w:r></w:p>
+  <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Butir satu</w:t></w:r></w:p>
+  <w:tbl>
+    <w:tr><w:tc><w:p><w:r><w:t>Nama</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Nilai</w:t></w:r></w:p></w:tc></w:tr>
+    <w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>1</w:t></w:r></w:p></w:tc></w:tr>
+  </w:tbl>
+  <w:p><w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><wp:docPr id="1" name="Gambar" descr="grafik"/><a:graphic><a:graphicData><a:blip r:embed="rIdImg"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+</w:body>
+</w:document>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/grafik.png"/>
+</Relationships>"#;
+    let styles = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style>
+</w:styles>"#;
+    let numbering = r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>
+<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+</w:numbering>"#;
+
+    package_bytes(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+        ("word/styles.xml", styles.as_bytes()),
+        ("word/numbering.xml", numbering.as_bytes()),
+        ("word/media/grafik.png", png()),
+    ])
+}
+
+fn pptx() -> Vec<u8> {
+    let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
+</p:presentation>"#;
+    let presentation_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>"#;
+    let slide = r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:cSld><p:spTree>
+  <p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Judul</a:t></a:r></a:p></p:txBody></p:sp>
+  <p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr><p:txBody><a:p><a:pPr><a:buChar char="&#8226;"/></a:pPr><a:r><a:t>Poin satu</a:t></a:r></a:p></p:txBody></p:sp>
+  <p:graphicFrame><a:graphic><a:graphicData><a:tbl>
+    <a:tr><a:tc><a:txBody><a:p><a:r><a:t>Kolom</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>Isi</a:t></a:r></a:p></a:txBody></a:tc></a:tr>
+  </a:tbl></a:graphicData></a:graphic></p:graphicFrame>
+  <p:pic><p:nvPicPr><p:cNvPr id="4" name="Gambar" descr="grafik"/></p:nvPicPr><p:blipFill><a:blip r:embed="rId3"/></p:blipFill></p:pic>
+</p:spTree></p:cSld>
+</p:sld>"#;
+    let slide_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/grafik.png"/>
+<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>
+</Relationships>"#;
+    let notes = r#"<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<p:cSld><p:spTree>
+  <p:sp><p:nvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr></p:sp>
+  <p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Catatan penting</a:t></a:r></a:p></p:txBody></p:sp>
+</p:spTree></p:cSld>
+</p:notes>"#;
+
+    package_bytes(&[
+        ("ppt/presentation.xml", presentation.as_bytes()),
+        ("ppt/_rels/presentation.xml.rels", presentation_rels.as_bytes()),
+        ("ppt/slides/slide1.xml", slide.as_bytes()),
+        ("ppt/slides/_rels/slide1.xml.rels", slide_rels.as_bytes()),
+        ("ppt/notesSlides/notesSlide1.xml", notes.as_bytes()),
+        ("ppt/media/grafik.png", png()),
+    ])
+}
+
+#[test]
+fn converts_docx_to_markdown_tables_and_images() {
+    let root = TempRoot::new("docx");
+    let output = root.output();
+    let bytes = docx();
+    let source = root.file("laporan.docx", &bytes);
+
+    assert_eq!(detect_file(&source).unwrap().format, Format::Docx);
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("# Laporan"), "{content}");
+    assert!(content.contains("**Tebal** biasa"), "{content}");
+    assert!(content.contains("- Butir satu"), "{content}");
+    assert!(content.contains("| Nama | Nilai |"), "{content}");
+    assert!(content.contains("![grafik](images/grafik.png)"), "{content}");
+    assert!(outcome.package_dir.join("images/grafik.png").is_file());
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.source.format, "docx");
+    assert_eq!(manifest.status, Status::Success);
+    assert!(manifest.artifacts.iter().any(|item| item.kind == "image"));
+    assert!(manifest.artifacts.iter().all(|item| !item.path.contains(':')));
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+}
+
+#[test]
+fn converts_pptx_into_one_markdown_file_per_slide() {
+    let root = TempRoot::new("pptx");
+    let output = root.output();
+    let bytes = pptx();
+    let source = root.file("decks.pptx", &bytes);
+
+    assert_eq!(detect_file(&source).unwrap().format, Format::Pptx);
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pptx",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("# Slide 1"), "{content}");
+    assert!(content.contains("## Judul"), "{content}");
+    assert!(content.contains("- Poin satu"), "{content}");
+    assert!(content.contains("| Kolom | Isi |"), "{content}");
+    assert!(content.contains("![grafik](images/grafik.png)"), "{content}");
+    assert!(content.contains("### Notes"), "{content}");
+    assert!(content.contains("Catatan penting"), "{content}");
+    assert!(outcome.package_dir.join("slides/slide_01.md").is_file());
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.source.format, "pptx");
+    assert_eq!(manifest.status, Status::Success);
+    assert!(manifest.artifacts.iter().any(|item| item.kind == "slide"));
+}
+
+#[test]
+fn converts_html_to_markdown_without_fetching_remote_content() {
+    let root = TempRoot::new("html");
+    let output = root.output();
+    let html = r#"<!DOCTYPE html>
+<html><head><title>Halo</title><script>alert('x')</script></head>
+<body>
+  <h2>Ringkasan</h2>
+  <p>Halo <em>dunia</em>.</p>
+  <table><tr><th>Nama</th><th>Nilai</th></tr><tr><td>A</td><td>1</td></tr></table>
+  <p><img src="https://example.com/grafik.png" alt="grafik"></p>
+  <p><a href="https://example.com/detail">Detail</a></p>
+</body></html>"#;
+    let source = root.file("halaman.html", html.as_bytes());
+
+    assert_eq!(detect_file(&source).unwrap().format, Format::Html);
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-html",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("## Ringkasan"), "{content}");
+    assert!(content.contains("*dunia*"), "{content}");
+    assert!(content.contains("| Nama | Nilai |"), "{content}");
+    assert!(content.contains("![grafik](https://example.com/grafik.png)"), "{content}");
+    assert!(content.contains("[Detail](https://example.com/detail)"), "{content}");
+    assert!(!content.contains("alert"), "{content}");
+    assert!(!content.contains("Halo</title>"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.source.format, "html");
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(manifest.warnings.iter().any(|item| item.code == "IMAGES_NOT_EXTRACTED"));
+    assert!(manifest.warnings.iter().any(|item| item.code == "SCRIPTS_SKIPPED"));
+}
+
+#[test]
+fn html_without_text_is_partial() {
+    let root = TempRoot::new("html-empty");
+    let output = root.output();
+    let source = root.file("kosong.htm", b"<html><body><div></div></body></html>");
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-html-empty",
+    ))
+    .unwrap();
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(manifest.warnings.iter().any(|item| item.code == "NO_TEXT"));
+}

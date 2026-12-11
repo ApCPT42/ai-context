@@ -3,7 +3,10 @@ use crate::error::ConvertError;
 use crate::manifest::{Artifact, Warning};
 
 pub(crate) mod csv;
+pub(crate) mod docx;
+pub(crate) mod html;
 pub(crate) mod json;
+pub(crate) mod pptx;
 pub(crate) mod text;
 pub(crate) mod xlsx;
 pub(crate) mod xml;
@@ -31,10 +34,62 @@ pub(crate) fn convert(
         Format::Csv => csv::convert(source_stem, text),
         Format::Json => json::convert(source_stem, text),
         Format::Xml => xml::convert(source_stem, text),
-        Format::Xlsx => Err(ConvertError::InvalidXlsx {
-            message: "XLSX needs the original file bytes".to_string(),
-        }),
+        Format::Html => html::convert(source_stem, text),
+        Format::Xlsx | Format::Docx | Format::Pptx => {
+            Err(ConvertError::UnsupportedFormat {
+                extension: format.as_str().to_string(),
+            })
+        }
     }
+}
+
+/// Render rows as a GitHub-flavored Markdown table. The first row is the
+/// header. Short rows are padded with empty cells.
+pub(crate) fn markdown_table(rows: &[Vec<String>]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if columns == 0 {
+        return String::new();
+    }
+
+    let mut out = String::new();
+    let header: Vec<String> = (0..columns)
+        .map(|index| {
+            rows[0]
+                .get(index)
+                .map(|value| escape_table_cell(value))
+                .unwrap_or_default()
+        })
+        .collect();
+    out.push_str("| ");
+    out.push_str(&header.join(" | "));
+    out.push_str(" |\n| ");
+    out.push_str(&vec!["---"; columns].join(" | "));
+    out.push_str(" |\n");
+
+    for row in rows.iter().skip(1) {
+        out.push_str("| ");
+        for index in 0..columns {
+            if index > 0 {
+                out.push_str(" | ");
+            }
+            if let Some(value) = row.get(index) {
+                out.push_str(&escape_table_cell(value));
+            }
+        }
+        out.push_str(" |\n");
+    }
+    out.trim_end().to_string()
+}
+
+fn escape_table_cell(value: &str) -> String {
+    value
+        .replace('|', "\\|")
+        .replace(['\r', '\n'], "<br>")
+        .trim()
+        .to_string()
 }
 
 pub(crate) fn artifact(kind: &str, path: &str) -> Artifact {

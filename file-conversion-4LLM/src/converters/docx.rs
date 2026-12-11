@@ -1,0 +1,641 @@
+use std::collections::HashMap;
+use std::io::Cursor;
+
+use zip::ZipArchive;
+
+use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
+use crate::error::ConvertError;
+use crate::ooxml::{self, MediaStore};
+use crate::xmltree::{self, Element, Node};
+
+/// Convert one DOCX document into Markdown, tables, and images.
+pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
+    let mut zip = ZipArchive::new(Cursor::new(bytes))
+        .map_err(|error| invalid(&format!("file is not a readable ZIP archive: {error}")))?;
+
+    let document_xml = ooxml::part_text(&mut zip, "word/document.xml")
+        .map_err(|error| invalid(&error))?
+        .ok_or_else(|| invalid("word/document.xml is missing; this is not a DOCX document"))?;
+    let root = xmltree::parse(&document_xml)
+        .map_err(|error| invalid(&format!("word/document.xml is not valid XML: {error}")))?;
+    let body = root
+        .child("document")
+        .and_then(|document| document.child("body"))
+        .ok_or_else(|| invalid("the document has no body"))?;
+
+    let styles = read_styles(&mut zip)?;
+    let numbering = read_numbering(&mut zip)?;
+    let rels = ooxml::relationships(&mut zip, "word/document.xml")
+        .map_err(|error| invalid(&error))?;
+    let macro_present = zip.file_names().any(|name| name == "word/vbaProject.bin");
+    let comments_present = zip.file_names().any(|name| name == "word/comments.xml");
+
+    let mut renderer = Renderer {
+        styles,
+        numbering,
+        rels,
+        media: MediaStore::default(),
+        blocks: Vec::new(),
+        paragraphs: 0,
+        tables: 0,
+        charts: 0,
+        embedded: 0,
+        missing_images: 0,
+        merged_cells: false,
+        nested_tables: 0,
+    };
+    renderer.container(&mut zip, body)?;
+
+    let mut warnings = Vec::new();
+    if renderer.charts > 0 || renderer.embedded > 0 {
+        warnings.push(warning(
+            "EMBEDDED_OBJECTS_SKIPPED",
+            &format!(
+                "{} chart(s) and {} embedded object(s) were not extracted; their surrounding text is kept.",
+                renderer.charts, renderer.embedded
+            ),
+        ));
+    }
+    if renderer.missing_images > 0 {
+        warnings.push(warning(
+            "IMAGE_NOT_EXTRACTED",
+            &format!(
+                "{} image reference(s) could not be resolved inside the document.",
+                renderer.missing_images
+            ),
+        ));
+    }
+    if renderer.media.skipped > 0 {
+        warnings.push(warning(
+            "MEDIA_TYPE_SKIPPED",
+            &format!(
+                "{} embedded media file(s) have a type this stage does not copy.",
+                renderer.media.skipped
+            ),
+        ));
+    }
+    if renderer.merged_cells {
+        warnings.push(warning(
+            "MERGED_CELLS_FLATTENED",
+            "Merged table cells are written as separate cells; merge ranges are not kept.",
+        ));
+    }
+    if renderer.nested_tables > 0 {
+        warnings.push(warning(
+            "NESTED_TABLE_SKIPPED",
+            &format!(
+                "{} nested table(s) were not extracted; the outer table is kept.",
+                renderer.nested_tables
+            ),
+        ));
+    }
+    if macro_present {
+        warnings.push(warning(
+            "MACROS_IGNORED",
+            "The document contains macros. They were not read or run.",
+        ));
+    }
+    if comments_present {
+        warnings.push(warning(
+            "COMMENTS_NOT_EXTRACTED",
+            "The document has comments; this stage does not extract them.",
+        ));
+    }
+
+    let content = if renderer.blocks.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", renderer.blocks.join("\n\n"))
+    };
+    if content.trim().is_empty() {
+        warnings.push(warning(
+            "NO_TEXT",
+            "No narrative text was found in the document.",
+        ));
+    }
+
+    let images: Vec<String> = renderer
+        .media
+        .files
+        .iter()
+        .map(|file| file.path.clone())
+        .collect();
+    let mut files = vec![OutputFile {
+        path: "content.md".to_string(),
+        bytes: content.into_bytes(),
+    }];
+    files.extend(renderer.media.files);
+
+    let mut artifacts = vec![artifact("content", "content.md")];
+    for path in &images {
+        artifacts.push(artifact("image", path));
+    }
+
+    let mut summary = vec![format!(
+        "Document: {} paragraphs, {} tables, {} images.",
+        renderer.paragraphs, renderer.tables, images.len()
+    )];
+    if renderer.charts > 0 {
+        summary.push(format!("Charts not extracted: {}.", renderer.charts));
+    }
+
+    Ok(Converted {
+        files,
+        artifacts,
+        warnings,
+        summary,
+    })
+}
+
+struct Renderer {
+    styles: HashMap<String, String>,
+    numbering: HashMap<String, Vec<bool>>,
+    rels: HashMap<String, ooxml::Relationship>,
+    media: MediaStore,
+    blocks: Vec<String>,
+    paragraphs: usize,
+    tables: usize,
+    charts: usize,
+    embedded: usize,
+    missing_images: usize,
+    merged_cells: bool,
+    nested_tables: usize,
+}
+
+impl Renderer {
+    fn container(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        container: &Element,
+    ) -> Result<(), ConvertError> {
+        for node in &container.children {
+            let Node::Element(element) = node else {
+                continue;
+            };
+            match element.name.as_str() {
+                "p" => self.paragraph(zip, element)?,
+                "tbl" => self.table(zip, element)?,
+                "sdt" | "sdtContent" => self.container(zip, element)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn paragraph(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        paragraph: &Element,
+    ) -> Result<(), ConvertError> {
+        let properties = paragraph.child("pPr");
+        let style_id = properties
+            .and_then(|value| value.child("pStyle"))
+            .and_then(|value| value.attr("val"));
+        let heading = self.heading_level(style_id);
+
+        let mut list_level = 0usize;
+        let mut ordered = false;
+        if let Some(numbering) = properties
+            .and_then(|value| value.child("numPr"))
+            .and_then(|value| value.child("numId"))
+            .and_then(|value| value.attr("val"))
+        {
+            list_level = properties
+                .and_then(|value| value.child("numPr"))
+                .and_then(|value| value.child("ilvl"))
+                .and_then(|value| value.attr("val"))
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0);
+            ordered = self
+                .numbering
+                .get(numbering)
+                .and_then(|levels| levels.get(list_level))
+                .copied()
+                .unwrap_or(false);
+        }
+
+        let text = self.inline(zip, paragraph)?;
+        let text = collapse_whitespace(&text);
+        if text.is_empty() {
+            return Ok(());
+        }
+
+        self.paragraphs += 1;
+        let block = if let Some(level) = heading {
+            format!("{} {text}", "#".repeat(level))
+        } else if list_level > 0 || has_numbering(properties) {
+            let indent = "  ".repeat(list_level);
+            let marker = if ordered { "1." } else { "-" };
+            format!("{indent}{marker} {text}")
+        } else {
+            text
+        };
+        self.blocks.push(block);
+        Ok(())
+    }
+
+    fn table(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        table: &Element,
+    ) -> Result<(), ConvertError> {
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        for row in table.children_named("tr") {
+            let mut cells = Vec::new();
+            for cell in row.children_named("tc") {
+                if let Some(properties) = cell.child("tcPr")
+                    && (properties.child("gridSpan").is_some()
+                        || properties.child("vMerge").is_some())
+                {
+                    self.merged_cells = true;
+                }
+                let mut text = String::new();
+                for node in &cell.children {
+                    let Node::Element(element) = node else {
+                        continue;
+                    };
+                    match element.name.as_str() {
+                        "p" => {
+                            let value = collapse_whitespace(&self.inline(zip, element)?);
+                            if !value.is_empty() {
+                                if !text.is_empty() {
+                                    text.push(' ');
+                                }
+                                text.push_str(&value);
+                            }
+                        }
+                        "tbl" => self.nested_tables += 1,
+                        _ => {}
+                    }
+                }
+                cells.push(text);
+            }
+            if !cells.is_empty() {
+                rows.push(cells);
+            }
+        }
+        if !rows.is_empty() {
+            self.tables += 1;
+            self.blocks.push(markdown_table(&rows));
+        }
+        Ok(())
+    }
+
+    fn inline(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        container: &Element,
+    ) -> Result<String, ConvertError> {
+        let mut out = String::new();
+        for node in &container.children {
+            match node {
+                Node::Text(text) => out.push_str(text),
+                Node::Element(element) => self.inline_element(zip, element, &mut out)?,
+            }
+        }
+        Ok(out)
+    }
+
+    fn inline_element(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        element: &Element,
+        out: &mut String,
+    ) -> Result<(), ConvertError> {
+        match element.name.as_str() {
+            "pPr" | "rPr" | "tblPr" | "trPr" | "tcPr" | "sectPr" => return Ok(()),
+            "t" => out.push_str(&element.text()),
+            "tab" => out.push('\t'),
+            "br" | "cr" => out.push('\n'),
+            "r" => self.run(zip, element, out)?,
+            "del" => {}
+            "hyperlink" => {
+                let text = self.inline(zip, element)?;
+                let url = element
+                    .attr("id")
+                    .and_then(|id| self.rels.get(id))
+                    .map(|rel| rel.target.clone())
+                    .filter(|target| {
+                        target.starts_with("http://") || target.starts_with("https://")
+                    });
+                match url {
+                    Some(url) if !text.trim().is_empty() => {
+                        out.push_str(&format!("[{}]({url})", text.trim()));
+                    }
+                    _ => out.push_str(&text),
+                }
+            }
+            "drawing" | "pict" | "object" => self.drawing(zip, element, out)?,
+            "txbxContent" => {
+                let text = self.inline(zip, element)?;
+                out.push_str(&collapse_whitespace(&text));
+            }
+            "oMath" | "oMathPara" => {
+                let text = element.text();
+                if !text.trim().is_empty() {
+                    out.push_str(&text);
+                }
+            }
+            "sdt" | "sdtContent" | "ins" | "smartTag" | "customXml" | "fldSimple" | "bookmarkStart"
+            | "bookmarkEnd" | "proofErr" => {
+                if element.name != "bookmarkStart" && element.name != "bookmarkEnd" {
+                    out.push_str(&self.inline(zip, element)?);
+                }
+            }
+            _ => out.push_str(&self.inline(zip, element)?),
+        }
+        Ok(())
+    }
+
+    fn run(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        run: &Element,
+        out: &mut String,
+    ) -> Result<(), ConvertError> {
+        let properties = run.child("rPr");
+        let bold = properties
+            .and_then(|value| value.child("b"))
+            .is_some_and(is_on);
+        let italic = properties
+            .and_then(|value| value.child("i"))
+            .is_some_and(is_on);
+        let strike = properties
+            .and_then(|value| value.child("strike"))
+            .is_some_and(is_on);
+
+        let mut inner = String::new();
+        for node in &run.children {
+            match node {
+                Node::Text(text) => inner.push_str(text),
+                Node::Element(element) => self.inline_element(zip, element, &mut inner)?,
+            }
+        }
+        if inner.trim().is_empty() {
+            out.push_str(&inner);
+            return Ok(());
+        }
+
+        let mut text = inner;
+        if strike {
+            text = format!("~~{text}~~");
+        }
+        if italic {
+            text = format!("*{text}*");
+        }
+        if bold {
+            text = format!("**{text}**");
+        }
+        out.push_str(&text);
+        Ok(())
+    }
+
+    fn drawing(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        drawing: &Element,
+        out: &mut String,
+    ) -> Result<(), ConvertError> {
+        let mut found_image = false;
+        let mut alt = String::new();
+        let mut embed: Option<String> = None;
+        let mut link: Option<String> = None;
+        let mut has_chart = false;
+        let mut has_embedded = false;
+
+        drawing.walk(&mut |element| match element.name.as_str() {
+            "chart" => has_chart = true,
+            "oleObject" | "objectEmbed" => has_embedded = true,
+            "blip" => {
+                if embed.is_none() {
+                    embed = element.attr("embed").map(str::to_string);
+                }
+                if link.is_none() {
+                    link = element.attr("link").map(str::to_string);
+                }
+            }
+            "docPr" => {
+                if let Some(value) = element.attr("descr") {
+                    alt = value.to_string();
+                }
+            }
+            _ => {}
+        });
+
+        if has_chart {
+            self.charts += 1;
+        }
+        if has_embedded {
+            self.embedded += 1;
+        }
+
+        if let Some(id) = embed {
+            found_image = true;
+            let target = self
+                .rels
+                .get(&id)
+                .and_then(|rel| ooxml::resolve_target("word/document.xml", &rel.target));
+            let path = match target {
+                Some(part) => self.media.add(zip, &part).map_err(|error| invalid(&error))?,
+                None => None,
+            };
+            match path {
+                Some(path) => {
+                    out.push_str(&format!("![{}]({path})", alt.trim()));
+                }
+                None => self.missing_images += 1,
+            }
+        } else if let Some(target) = link {
+            found_image = true;
+            let external = target.starts_with("http://") || target.starts_with("https://");
+            if !external {
+                self.missing_images += 1;
+            }
+        }
+
+        if !found_image {
+            // A text box can live inside a drawing without an image.
+            let mut text = String::new();
+            for node in &drawing.children {
+                if let Node::Element(element) = node
+                    && element.name == "txbxContent"
+                {
+                    let value = self.inline(zip, element)?;
+                    if !value.trim().is_empty() {
+                        if !text.is_empty() {
+                            text.push(' ');
+                        }
+                        text.push_str(&collapse_whitespace(&value));
+                    }
+                }
+            }
+            out.push_str(&text);
+        }
+        Ok(())
+    }
+
+    fn heading_level(&self, style_id: Option<&str>) -> Option<usize> {
+        let id = style_id?;
+        let name = self
+            .styles
+            .get(id)
+            .map(String::as_str)
+            .unwrap_or(id)
+            .trim()
+            .to_ascii_lowercase();
+
+        if name == "title" {
+            return Some(1);
+        }
+        if name == "subtitle" {
+            return Some(2);
+        }
+        let compact = name.replace(' ', "");
+        let rest = compact.strip_prefix("heading")?;
+        let level: usize = rest.parse().ok()?;
+        Some(level.clamp(1, 6))
+    }
+}
+
+fn has_numbering(properties: Option<&Element>) -> bool {
+    properties
+        .and_then(|value| value.child("numPr"))
+        .and_then(|value| value.child("numId"))
+        .is_some()
+}
+
+fn is_on(element: &Element) -> bool {
+    match element.attr("val") {
+        Some(value) => !matches!(value, "0" | "false" | "off"),
+        None => true,
+    }
+}
+
+fn collapse_whitespace(value: &str) -> String {
+    value
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn read_styles(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+) -> Result<HashMap<String, String>, ConvertError> {
+    let Some(xml) = ooxml::part_text(zip, "word/styles.xml").map_err(|error| invalid(&error))?
+    else {
+        return Ok(HashMap::new());
+    };
+    let root = xmltree::parse(&xml).map_err(|error| invalid(&format!("styles are invalid: {error}")))?;
+    let mut styles = HashMap::new();
+    if let Some(container) = root.child("styles") {
+        for style in container.children_named("style") {
+            let Some(id) = style.attr("styleId") else {
+                continue;
+            };
+            if let Some(name) = style.child("name").and_then(|value| value.attr("val")) {
+                styles.insert(id.to_string(), name.to_string());
+            }
+        }
+    }
+    Ok(styles)
+}
+
+fn read_numbering(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+) -> Result<HashMap<String, Vec<bool>>, ConvertError> {
+    let Some(xml) = ooxml::part_text(zip, "word/numbering.xml")
+        .map_err(|error| invalid(&error))?
+    else {
+        return Ok(HashMap::new());
+    };
+    let root = xmltree::parse(&xml)
+        .map_err(|error| invalid(&format!("numbering is invalid: {error}")))?;
+    let Some(container) = root.child("numbering") else {
+        return Ok(HashMap::new());
+    };
+
+    let mut abstract_levels: HashMap<String, Vec<bool>> = HashMap::new();
+    for abstract_num in container.children_named("abstractNum") {
+        let Some(id) = abstract_num.attr("abstractNumId") else {
+            continue;
+        };
+        let mut levels: Vec<bool> = Vec::new();
+        for level in abstract_num.children_named("lvl") {
+            let index = level
+                .attr("ilvl")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(levels.len());
+            if levels.len() <= index {
+                levels.resize(index + 1, false);
+            }
+            let format = level
+                .child("numFmt")
+                .and_then(|value| value.attr("val"))
+                .unwrap_or("bullet");
+            levels[index] = !matches!(format, "bullet" | "none");
+        }
+        abstract_levels.insert(id.to_string(), levels);
+    }
+
+    let mut numbering = HashMap::new();
+    for num in container.children_named("num") {
+        let Some(id) = num.attr("numId") else {
+            continue;
+        };
+        if let Some(abstract_id) = num
+            .child("abstractNumId")
+            .and_then(|value| value.attr("val"))
+            && let Some(levels) = abstract_levels.get(abstract_id)
+        {
+            numbering.insert(id.to_string(), levels.clone());
+        }
+    }
+    Ok(numbering)
+}
+
+fn invalid(message: &str) -> ConvertError {
+    ConvertError::InvalidDocx {
+        message: message.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heading_level_reads_style_names() {
+        let mut styles = HashMap::new();
+        styles.insert("Heading2".to_string(), "heading 2".to_string());
+        styles.insert("Title".to_string(), "Title".to_string());
+        let renderer = Renderer {
+            styles,
+            numbering: HashMap::new(),
+            rels: HashMap::new(),
+            media: MediaStore::default(),
+            blocks: Vec::new(),
+            paragraphs: 0,
+            tables: 0,
+            charts: 0,
+            embedded: 0,
+            missing_images: 0,
+            merged_cells: false,
+            nested_tables: 0,
+        };
+        assert_eq!(renderer.heading_level(Some("Heading2")), Some(2));
+        assert_eq!(renderer.heading_level(Some("Title")), Some(1));
+        assert_eq!(renderer.heading_level(Some("Normal")), None);
+    }
+
+    #[test]
+    fn table_renderer_pads_short_rows() {
+        let table = markdown_table(&[
+            vec!["A".to_string(), "B".to_string()],
+            vec!["1".to_string()],
+        ]);
+        assert!(table.contains("| A | B |"));
+        assert!(table.contains("| 1 |  |"), "{table}");
+    }
+}

@@ -99,18 +99,21 @@ pub fn convert(request: &ConvertRequest) -> Result<ConversionOutcome, ConvertErr
         .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".to_string());
 
-    let converted = if detection.format == Format::Xlsx {
-        converters::xlsx::convert(&source_stem, &bytes)?
-    } else {
-        let text = crate::text::decode(&bytes, &request.source)?;
-        let mut converted = converters::convert(detection.format, &source_stem, &text)?;
-        if text.is_empty() && !matches!(detection.format, Format::Json | Format::Xml) {
-            converted.warnings.push(Warning {
-                code: "EMPTY_INPUT".to_string(),
-                message: "Source file is empty; the package has no content.".to_string(),
-            });
+    let converted = match detection.format {
+        Format::Xlsx => converters::xlsx::convert(&source_stem, &bytes)?,
+        Format::Docx => converters::docx::convert(&bytes)?,
+        Format::Pptx => converters::pptx::convert(&bytes)?,
+        Format::Txt | Format::Md | Format::Csv | Format::Json | Format::Xml | Format::Html => {
+            let text = crate::text::decode(&bytes, &request.source)?;
+            let mut converted = converters::convert(detection.format, &source_stem, &text)?;
+            if text.is_empty() && !matches!(detection.format, Format::Json | Format::Xml) {
+                converted.warnings.push(Warning {
+                    code: "EMPTY_INPUT".to_string(),
+                    message: "Source file is empty; the package has no content.".to_string(),
+                });
+            }
+            converted
         }
-        converted
     };
     let warnings = converted.warnings;
     let status = if warnings.is_empty() {

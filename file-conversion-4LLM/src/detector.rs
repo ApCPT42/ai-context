@@ -17,6 +17,9 @@ pub enum Format {
     Csv,
     Json,
     Xml,
+    Html,
+    Docx,
+    Pptx,
     Xlsx,
 }
 
@@ -29,6 +32,9 @@ impl Format {
             Self::Csv => "csv",
             Self::Json => "json",
             Self::Xml => "xml",
+            Self::Html => "html",
+            Self::Docx => "docx",
+            Self::Pptx => "pptx",
             Self::Xlsx => "xlsx",
         }
     }
@@ -44,8 +50,9 @@ pub struct Detection {
 /// Check that the path is a supported input and pick its format.
 ///
 /// Detection uses the extension first, then the file head. Known binary
-/// signatures and NUL bytes are rejected. XLSX is a ZIP archive, so its ZIP
-/// signature is allowed and the workbook part is checked during conversion.
+/// signatures and NUL bytes are rejected. Office files are ZIP archives, so
+/// their ZIP signature is allowed and the package parts are checked during
+/// conversion.
 pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
@@ -75,6 +82,9 @@ pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
         "csv" => Format::Csv,
         "json" => Format::Json,
         "xml" => Format::Xml,
+        "html" | "htm" => Format::Html,
+        "docx" => Format::Docx,
+        "pptx" => Format::Pptx,
         "xlsx" => Format::Xlsx,
         _ => {
             return Err(ConvertError::UnsupportedFormat { extension });
@@ -83,8 +93,9 @@ pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
 
     let head = read_head(path)?;
     if let Some(kind) = sniff_binary(&head) {
-        // XLSX is a ZIP archive by design. Other binary signatures still fail.
-        if !(format == Format::Xlsx && kind.contains("ZIP")) {
+        // Office packages are ZIP archives by design. Other binary signatures still fail.
+        let is_package = matches!(format, Format::Xlsx | Format::Docx | Format::Pptx);
+        if !(is_package && kind.contains("ZIP")) {
             return Err(ConvertError::BinaryInput {
                 path: path.display().to_string(),
                 kind: kind.to_string(),

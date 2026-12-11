@@ -1,16 +1,18 @@
 //! File Conversion 4LLM.
 //!
 //! Converts UTF-8 or UTF-16 text files (`.txt`, `.md`, `.markdown`, `.csv`,
-//! `.json`, `.xml`) and `.xlsx` workbooks into a deterministic package:
+//! `.json`, `.xml`, `.html`, `.htm`), `.docx` documents, `.pptx`
+//! presentations, and `.xlsx` workbooks into a deterministic package:
 //!
 //! ```text
 //! <output>/<source-stem>__<task-id>/
 //! ├── README.md
 //! ├── manifest.json
-//! ├── content.md          # TXT and Markdown
+//! ├── content.md          # narrative text; HTML, DOCX, and PPTX become Markdown
+//! ├── slides/             # one Markdown file per PPTX slide
 //! ├── tables/             # CSV, or a table from JSON/XML/XLSX sheets
 //! ├── metadata/           # JSON data, XML text, workbook inventory, formulas
-//! ├── images/             # embedded workbook images
+//! ├── images/             # images copied from DOCX, PPTX, or XLSX
 //! └── charts/             # chart data as JSON
 //! ```
 //!
@@ -23,8 +25,10 @@ mod detector;
 mod dispatcher;
 mod error;
 mod manifest;
+mod ooxml;
 mod staging;
 mod text;
+mod xmltree;
 
 pub use detector::{Detection, Format, detect_file};
 pub use dispatcher::{ConversionOutcome, ConvertRequest, MAX_INPUT_BYTES, convert};
