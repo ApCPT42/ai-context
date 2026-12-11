@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from "vue";
+import { confirm as confirmDialog } from "@tauri-apps/plugin-dialog";
 import {
   deleteProfile,
   describeIpcError,
@@ -252,7 +253,11 @@ async function remove() {
   if (!savedId.value || busy.value || props.disabled) {
     return;
   }
-  if (!window.confirm(`Hapus profil "${form.name}" dan password tersimpan?`)) {
+  const confirmed = await confirmDialog(
+    `Hapus profil "${form.name}" dan password tersimpan?`,
+    { title: "Hapus profil", kind: "warning", okLabel: "Hapus", cancelLabel: "Batal" },
+  );
+  if (!confirmed) {
     return;
   }
   saving.value = true;
