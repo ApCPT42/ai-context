@@ -53,6 +53,9 @@ pub struct TaskRequest {
     /// Absolute path to a SQLite file the user picked. Used by `sql_export`.
     #[serde(default)]
     pub database_path: Option<String>,
+    /// OCR language for scanned PDFs: `id` or `en`.
+    #[serde(default)]
+    pub ocr_language: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +202,7 @@ mod tests {
         assert!(request.format.is_none());
         assert!(request.sql.is_none());
         assert!(request.database_path.is_none());
+        assert!(request.ocr_language.is_none());
     }
 
     #[test]

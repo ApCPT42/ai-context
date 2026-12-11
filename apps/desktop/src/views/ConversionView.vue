@@ -40,7 +40,7 @@ onMounted(async () => {
       <ul>
         <li>TXT, Markdown, dan SQL menjadi <code>content.md</code></li>
         <li>HTML menjadi Markdown, dengan tabel dan tautan gambar</li>
-        <li>PDF menjadi Markdown per halaman; halaman scan memakai OCR Windows lokal bila bahasa OCR tersedia</li>
+        <li>PDF menjadi Markdown per halaman; halaman scan memakai OCR Windows lokal dengan bahasa yang dipilih</li>
         <li>DOCX menjadi Markdown, dengan heading, tabel, dan gambar</li>
         <li>RTF dan ODT menjadi Markdown, dengan heading, daftar, tabel, dan gambar</li>
         <li>PPTX menjadi Markdown per slide di <code>slides/</code>, dengan catatan pembicara</li>

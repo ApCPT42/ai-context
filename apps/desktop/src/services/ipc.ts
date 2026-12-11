@@ -18,6 +18,8 @@ export type TaskStatus =
   | "failed"
   | "cancelled";
 
+export type OcrLanguage = "id" | "en";
+
 export interface TaskRequest {
   kind: TaskKind;
   /** Absolute path to any folder the user picked. The app has no allowlist. */
@@ -30,6 +32,8 @@ export interface TaskRequest {
   sql?: string;
   /** Absolute path to a SQLite file. Only used by sql_export. */
   database_path?: string;
+  /** Installed OCR pack for scanned PDFs. */
+  ocr_language?: OcrLanguage;
 }
 
 export interface ArtifactRef {

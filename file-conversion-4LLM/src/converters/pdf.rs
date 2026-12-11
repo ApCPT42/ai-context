@@ -6,6 +6,7 @@ use pdfium_render::prelude::{PdfPage, PdfPageObjectsCommon, PdfRenderConfig, Pdf
 
 use crate::converters::{Converted, OutputFile, artifact, warning};
 use crate::error::ConvertError;
+use crate::manifest::OcrLanguage;
 use crate::ocr::Recognizer;
 
 const PDFIUM_LIBRARY: &str = "pdfium.dll";
@@ -18,9 +19,13 @@ const OCR_MAX_RENDER_HEIGHT: i32 = 2800;
 static PDFIUM: LazyLock<Mutex<Option<Pdfium>>> = LazyLock::new(|| Mutex::new(None));
 
 /// Convert one PDF into Markdown, one section per page, using the bundled
-/// PDFium library. Pages without a text layer produce a warning; they are not
-/// silently dropped.
-pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
+/// PDFium library. Pages without a text layer use the chosen local Windows OCR
+/// pack. Pages that still have no text produce a warning; they are not silently
+/// dropped.
+pub(crate) fn convert(
+    bytes: &[u8],
+    ocr_language: OcrLanguage,
+) -> Result<Converted, ConvertError> {
     let mut engine = PDFIUM
         .lock()
         .map_err(|_| invalid("the PDF engine lock is not available"))?;
@@ -38,7 +43,7 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         return Err(invalid("the document has no pages"));
     }
 
-    let ocr = Recognizer::new();
+    let ocr = Recognizer::new(ocr_language);
     let mut blocks = Vec::new();
     let mut with_text = 0usize;
     let mut without_text: Vec<usize> = Vec::new();
@@ -133,11 +138,12 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             ),
         ));
     }
+    let ocr_label = ocr_language.label();
     if !ocr_pages.is_empty() {
         let language = ocr
             .as_ref()
-            .map(|engine| engine.language())
-            .unwrap_or("unknown");
+            .map(|engine| format!("{ocr_label}, {}", engine.language()))
+            .unwrap_or_else(|| format!("{ocr_label}, unknown"));
         warnings.push(warning(
             "OCR_APPLIED",
             &format!(
@@ -150,7 +156,7 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         warnings.push(warning(
             "OCR_UNAVAILABLE",
             &format!(
-                "Page(s) {} have no text layer, and no Windows OCR language pack is available. Install an OCR language pack in Windows Settings, then run again.",
+                "The {ocr_label} OCR language pack is not available. Page(s) {} have no text layer. Install it in Windows Settings or choose the other OCR language, then run again.",
                 page_list(&ocr_unavailable)
             ),
         ));
@@ -159,7 +165,7 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         warnings.push(warning(
             "OCR_FAILED",
             &format!(
-                "Windows OCR failed on page(s): {}. Their text is not in the package.",
+                "{ocr_label} OCR failed on page(s): {}. Their text is not in the package.",
                 ocr_failed.join(", ")
             ),
         ));
@@ -176,13 +182,13 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     let recognized = with_text + ocr_pages.len();
     if recognized == 0 {
         let message = if ocr.is_none() && !ocr_unavailable.is_empty() {
-            "No page has a text layer. Windows OCR is not available."
+            format!("No page has a text layer. The {ocr_label} OCR language pack is not available.")
         } else if !ocr_empty.is_empty() {
-            "No page has extractable text. Windows OCR returned no text."
+            format!("No page has extractable text. {ocr_label} OCR returned no text.")
         } else {
-            "No page has extractable text."
+            "No page has extractable text.".to_string()
         };
-        warnings.push(warning("NO_TEXT", message));
+        warnings.push(warning("NO_TEXT", &message));
     }
 
     let content = if blocks.is_empty() {
@@ -199,10 +205,15 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     if let Some(ocr) = &ocr
         && !ocr_pages.is_empty()
     {
-        summary.push(format!("OCR engine: Windows.Media.Ocr ({}).", ocr.language()));
+        summary.push(format!(
+            "OCR engine: Windows.Media.Ocr ({ocr_label}, {}).",
+            ocr.language()
+        ));
     }
     if !ocr_unavailable.is_empty() {
-        summary.push("OCR unavailable: install a Windows OCR language pack.".to_string());
+        summary.push(format!(
+            "OCR unavailable: install the {ocr_label} OCR language pack or choose the other OCR language."
+        ));
     }
     if images > 0 {
         summary.push(format!("Images not extracted: {images}."));

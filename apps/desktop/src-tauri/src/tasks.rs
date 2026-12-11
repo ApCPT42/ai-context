@@ -14,7 +14,9 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-use file_conversion_4llm::{ConvertRequest, Mode, Status as PackageStatus, convert};
+use file_conversion_4llm::{
+    ConvertRequest, Mode, OcrLanguage, Status as PackageStatus, convert,
+};
 use tauri::ipc::Channel;
 
 use crate::sql_worker::{self, WorkerControl};
@@ -130,6 +132,7 @@ fn validate_sql(request: &TaskRequest, task_id: &str) -> Result<SqlPlan, IpcErro
 struct ConversionPlan {
     sources: Vec<PathBuf>,
     output_dir: PathBuf,
+    ocr_language: OcrLanguage,
 }
 
 /// Only usability checks live here: paths must be absolute and the output
@@ -170,9 +173,21 @@ fn validate_conversion(request: &TaskRequest) -> Result<ConversionPlan, IpcError
         ));
     }
 
+    let ocr_language = match request.ocr_language.as_deref() {
+        None => OcrLanguage::default(),
+        Some(value) if value.trim().is_empty() => OcrLanguage::default(),
+        Some(value) => OcrLanguage::from_code(value).ok_or_else(|| {
+            IpcError::new(
+                "ocr_language_unsupported",
+                "Bahasa OCR harus Indonesia (id) atau English (en).",
+            )
+        })?,
+    };
+
     Ok(ConversionPlan {
         sources,
         output_dir,
+        ocr_language,
     })
 }
 
@@ -260,7 +275,12 @@ fn run_conversion(
 
         // FC-05: a bad file never stops the batch. Every file gets its own
         // outcome, and the loop always moves on to the next source.
-        let (file, artifact) = convert_source(source, &plan.output_dir, &task_id);
+        let (file, artifact) = convert_source(
+            source,
+            &plan.output_dir,
+            &task_id,
+            plan.ocr_language,
+        );
         match file.status {
             FileStatus::Failed => failed_files += 1,
             FileStatus::Partial => partial_packages += 1,
@@ -380,6 +400,7 @@ fn convert_source(
     source: &Path,
     output_dir: &Path,
     task_id: &str,
+    ocr_language: OcrLanguage,
 ) -> (FileOutcome, Option<ArtifactRef>) {
     let name = file_label(source);
     let source_path = source.display().to_string();
@@ -398,7 +419,9 @@ fn convert_source(
         );
     }
 
-    let request = ConvertRequest::new(source, output_dir, task_id).with_mode(Mode::Smart);
+    let request = ConvertRequest::new(source, output_dir, task_id)
+        .with_mode(Mode::Smart)
+        .with_ocr_language(ocr_language);
 
     match convert(&request) {
         Ok(outcome) => {
@@ -1075,6 +1098,7 @@ mod tests {
             format: None,
             sql: None,
             database_path: None,
+            ocr_language: None,
         }
     }
 
@@ -1087,6 +1111,7 @@ mod tests {
             format: Some("csv".to_string()),
             sql: Some("SELECT kode AS KODE, nama AS NAMA FROM demo ORDER BY kode".to_string()),
             database_path: Some(database.display().to_string()),
+            ocr_language: None,
         }
     }
 
@@ -1266,6 +1291,42 @@ mod tests {
         assert_eq!(
             validate_conversion(&conversion).err().map(|error| error.code),
             Some("output_dir_not_found".to_string())
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn conversion_ocr_language_is_validated() {
+        let root = test_dir("validasi-ocr");
+        let output = root.join("out");
+        std::fs::create_dir(&output).expect("folder output dibuat");
+
+        let mut conversion = request(&output.display().to_string());
+        conversion.sources = vec![root.join("scan.pdf").display().to_string()];
+
+        conversion.ocr_language = Some("en-US".to_string());
+        assert_eq!(
+            validate_conversion(&conversion)
+                .expect("English accepted")
+                .ocr_language,
+            OcrLanguage::En
+        );
+
+        conversion.ocr_language = Some("id".to_string());
+        assert_eq!(
+            validate_conversion(&conversion)
+                .expect("Indonesian accepted")
+                .ocr_language,
+            OcrLanguage::Id
+        );
+
+        conversion.ocr_language = Some("fr".to_string());
+        assert_eq!(
+            validate_conversion(&conversion)
+                .err()
+                .map(|error| error.code),
+            Some("ocr_language_unsupported".to_string())
         );
 
         let _ = std::fs::remove_dir_all(&root);

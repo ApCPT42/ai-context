@@ -6,7 +6,8 @@ use crate::converters;
 use crate::detector::{Format, detect_file};
 use crate::error::ConvertError;
 use crate::manifest::{
-    Artifact, EngineInfo, Manifest, Mode, SCHEMA_VERSION, SourceInfo, Status, Warning, sha256_hex,
+    Artifact, EngineInfo, Manifest, Mode, OcrLanguage, SCHEMA_VERSION, SourceInfo, Status, Warning,
+    sha256_hex,
 };
 use crate::staging::PackageDraft;
 
@@ -20,6 +21,7 @@ pub struct ConvertRequest {
     pub output_dir: PathBuf,
     pub task_id: String,
     pub mode: Mode,
+    pub ocr_language: OcrLanguage,
 }
 
 impl ConvertRequest {
@@ -33,11 +35,17 @@ impl ConvertRequest {
             output_dir: output_dir.into(),
             task_id: task_id.into(),
             mode: Mode::default(),
+            ocr_language: OcrLanguage::default(),
         }
     }
 
     pub fn with_mode(mut self, mode: Mode) -> Self {
         self.mode = mode;
+        self
+    }
+
+    pub fn with_ocr_language(mut self, language: OcrLanguage) -> Self {
+        self.ocr_language = language;
         self
     }
 }
@@ -105,7 +113,7 @@ pub fn convert(request: &ConvertRequest) -> Result<ConversionOutcome, ConvertErr
         Format::Doc => converters::doc::convert(&request.source)?,
         Format::Docx => converters::docx::convert(&bytes)?,
         Format::Pptx => converters::pptx::convert(&bytes)?,
-        Format::Pdf => converters::pdf::convert(&bytes)?,
+        Format::Pdf => converters::pdf::convert(&bytes, request.ocr_language)?,
         Format::Rtf => converters::rtf::convert(&bytes)?,
         Format::Odt => converters::odt::convert(&bytes)?,
         Format::Txt

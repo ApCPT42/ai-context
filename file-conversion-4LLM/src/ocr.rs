@@ -1,7 +1,8 @@
 //! Local OCR for pages without a text layer.
 //!
 //! Windows 10 and Windows 11 include the OCR engine and language packs. The
-//! app uses the installed packs and never downloads a model.
+//! app uses the installed packs and never downloads a model. The caller
+//! chooses Indonesian or English; the user profile default is not used.
 
 #[cfg(windows)]
 pub(crate) use windows_impl::Recognizer;
@@ -11,12 +12,21 @@ pub(crate) use fallback::Recognizer;
 
 #[cfg(windows)]
 mod windows_impl {
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    use crate::manifest::OcrLanguage;
+    use windows::Globalization::Language;
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
     use windows::Media::Ocr::OcrEngine;
+    use windows::core::HSTRING;
     use windows::Storage::Streams::DataWriter;
     use windows::Win32::System::WinRT::{
         RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize,
     };
+
+    /// The Windows OCR engine is not safe for concurrent calls.
+    static OCR_LOCK: Mutex<()> = Mutex::new(());
 
     thread_local! {
         static APARTMENT: Apartment = Apartment::initialize();
@@ -51,11 +61,14 @@ mod windows_impl {
     }
 
     impl Recognizer {
-        pub(crate) fn new() -> Option<Self> {
+        pub(crate) fn new(language: OcrLanguage) -> Option<Self> {
             // WinRT needs an initialized apartment on every thread that uses it.
             // Conversion runs on blocking worker threads and test threads.
             ensure_apartment();
-            let engine = engine()?;
+            let _guard = OCR_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let engine = engine(language)?;
             let language = engine
                 .RecognizerLanguage()
                 .ok()
@@ -75,6 +88,9 @@ mod windows_impl {
             width: u32,
             height: u32,
         ) -> Result<String, String> {
+            let _guard = OCR_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             if width == 0 || height == 0 {
                 return Err("the page bitmap has no pixels".to_string());
             }
@@ -115,13 +131,12 @@ mod windows_impl {
         }
     }
 
-    fn engine() -> Option<OcrEngine> {
-        if let Ok(engine) = OcrEngine::TryCreateFromUserProfileLanguages() {
-            return Some(engine);
-        }
-        let languages = OcrEngine::AvailableRecognizerLanguages().ok()?;
-        for index in 0..languages.Size().unwrap_or(0) {
-            let Ok(language) = languages.GetAt(index) else {
+    fn engine(wanted: OcrLanguage) -> Option<OcrEngine> {
+        for tag in wanted.tags() {
+            if !pack_installed(tag) {
+                continue;
+            }
+            let Ok(language) = Language::CreateLanguage(&HSTRING::from(*tag)) else {
                 continue;
             };
             if let Ok(engine) = OcrEngine::TryCreateFromLanguage(&language) {
@@ -129,6 +144,17 @@ mod windows_impl {
             }
         }
         None
+    }
+
+    /// Windows OCR packs live in `%WINDIR%\OCR\<language-tag>`. Checking the
+    /// folder avoids an unstable repeated language-list call.
+    fn pack_installed(tag: &str) -> bool {
+        let Some(windir) = std::env::var_os("WINDIR")
+            .or_else(|| std::env::var_os("SystemRoot"))
+        else {
+            return false;
+        };
+        Path::new(&windir).join("OCR").join(tag).is_dir()
     }
 
     fn describe(error: impl std::fmt::Display) -> String {
@@ -144,11 +170,13 @@ mod windows_impl {
 
 #[cfg(not(windows))]
 mod fallback {
+    use crate::manifest::OcrLanguage;
+
     /// OCR is not available outside Windows in this build.
     pub(crate) struct Recognizer;
 
     impl Recognizer {
-        pub(crate) fn new() -> Option<Self> {
+        pub(crate) fn new(_language: OcrLanguage) -> Option<Self> {
             None
         }
 

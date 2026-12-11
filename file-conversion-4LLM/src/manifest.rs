@@ -23,6 +23,46 @@ impl Mode {
     }
 }
 
+/// Language of the installed Windows OCR pack used for scanned PDF pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum OcrLanguage {
+    #[default]
+    Id,
+    En,
+}
+
+impl OcrLanguage {
+    /// English name used in package warnings.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Id => "Indonesian",
+            Self::En => "English",
+        }
+    }
+
+    /// Accept a language code or a full tag such as `id-ID` or `en-US`.
+    pub fn from_code(value: &str) -> Option<Self> {
+        let prefix = value.trim().split(['-', '_']).next()?.to_ascii_lowercase();
+        match prefix.as_str() {
+            "id" => Some(Self::Id),
+            "en" => Some(Self::En),
+            _ => None,
+        }
+    }
+
+    /// Windows OCR language tags for this language, in preferred order.
+    pub fn tags(self) -> &'static [&'static str] {
+        match self {
+            Self::Id => &["id-ID"],
+            Self::En => &[
+                "en-US", "en-GB", "en-AU", "en-CA", "en-IN", "en-NZ", "en-ZA",
+            ],
+        }
+    }
+
+}
+
 /// Final state of one package.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -114,9 +154,18 @@ mod tests {
     #[test]
     fn enum_names_are_lowercase_in_json() {
         assert_eq!(serde_json::to_string(&Mode::Smart).unwrap(), "\"smart\"");
+        assert_eq!(serde_json::to_string(&OcrLanguage::En).unwrap(), "\"en\"");
         assert_eq!(
             serde_json::to_string(&Status::Partial).unwrap(),
             "\"partial\""
         );
+    }
+
+    #[test]
+    fn ocr_language_codes_are_parsed() {
+        assert_eq!(OcrLanguage::from_code("id-ID"), Some(OcrLanguage::Id));
+        assert_eq!(OcrLanguage::from_code("en-GB"), Some(OcrLanguage::En));
+        assert_eq!(OcrLanguage::from_code("fr-FR"), None);
+        assert_eq!(OcrLanguage::default(), OcrLanguage::Id);
     }
 }

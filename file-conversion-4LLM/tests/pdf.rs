@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use file_conversion_4llm::{ConvertRequest, Format, Manifest, Status, convert, detect_file};
+use file_conversion_4llm::{
+    ConvertRequest, Format, Manifest, OcrLanguage, Status, convert, detect_file,
+};
 
 struct TempRoot {
     path: PathBuf,
@@ -141,6 +143,14 @@ fn build_pdf_with_image() -> Vec<u8> {
     ])
 }
 
+fn scanned_pdf() -> Vec<u8> {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("scanned.pdf");
+    fs::read(fixture).unwrap()
+}
+
 fn escape_pdf(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('(', "\\(")
@@ -192,26 +202,21 @@ fn converts_pdf_text_and_warns_for_a_page_without_text() {
 }
 
 #[test]
-fn scanned_pdf_uses_local_ocr() {
-    if !file_conversion_4llm::ocr_engine_available() {
-        eprintln!("skipping OCR test: no Windows OCR language pack is installed");
+fn scanned_pdf_uses_the_chosen_english_ocr_pack() {
+    if !file_conversion_4llm::ocr_engine_available(OcrLanguage::En) {
+        eprintln!("skipping OCR test: no English Windows OCR language pack is installed");
         return;
     }
 
     let root = TempRoot::new("ocr");
     let output = root.output();
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("scanned.pdf");
-    let bytes = fs::read(fixture).unwrap();
+    let bytes = scanned_pdf();
     let source = root.file("scan-ocr.pdf", &bytes);
 
-    let outcome = convert(&ConvertRequest::new(
-        source.as_path(),
-        output.as_path(),
-        "task-pdf-ocr",
-    ))
+    let outcome = convert(
+        &ConvertRequest::new(source.as_path(), output.as_path(), "task-pdf-ocr")
+            .with_ocr_language(OcrLanguage::En),
+    )
     .unwrap();
 
     let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
@@ -225,7 +230,7 @@ fn scanned_pdf_uses_local_ocr() {
         manifest
             .warnings
             .iter()
-            .any(|item| item.code == "OCR_APPLIED"),
+            .any(|item| item.code == "OCR_APPLIED" && item.message.contains("English")),
         "{:?}",
         manifest.warnings
     );
@@ -237,6 +242,40 @@ fn scanned_pdf_uses_local_ocr() {
         "{:?}",
         manifest.warnings
     );
+}
+
+#[test]
+fn missing_chosen_ocr_pack_is_reported() {
+    if file_conversion_4llm::ocr_engine_available(OcrLanguage::Id) {
+        eprintln!("skipping missing-pack test: the Indonesian OCR pack is installed");
+        return;
+    }
+
+    let root = TempRoot::new("ocr-missing");
+    let output = root.output();
+    let bytes = scanned_pdf();
+    let source = root.file("scan-missing-id.pdf", &bytes);
+
+    let outcome = convert(
+        &ConvertRequest::new(source.as_path(), output.as_path(), "task-pdf-ocr-missing")
+            .with_ocr_language(OcrLanguage::Id),
+    )
+    .unwrap();
+
+    assert_eq!(
+        fs::read(outcome.package_dir.join("content.md")).unwrap(),
+        Vec::<u8>::new()
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest.warnings.iter().any(|item| item.code == "OCR_UNAVAILABLE"
+            && item.message.contains("Indonesian")),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(manifest.warnings.iter().any(|item| item.code == "PAGE_NO_TEXT"));
+    assert!(manifest.warnings.iter().any(|item| item.code == "NO_TEXT"));
 }
 
 #[test]

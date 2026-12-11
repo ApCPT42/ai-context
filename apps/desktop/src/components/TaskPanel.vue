@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { describeIpcError, pickDirectory, pickFiles, type FileStatus } from "../services/ipc";
+import {
+  describeIpcError,
+  pickDirectory,
+  pickFiles,
+  type FileStatus,
+  type OcrLanguage,
+} from "../services/ipc";
 import { useTask } from "../composables/useTask";
 
 const SUPPORTED_EXTENSIONS = [
@@ -25,6 +31,7 @@ const SUPPORTED_EXTENSIONS = [
 
 const outputDir = ref("");
 const sources = ref<string[]>([]);
+const ocrLanguage = ref<OcrLanguage>("id");
 const {
   taskId,
   status,
@@ -149,6 +156,7 @@ async function run() {
     output_dir: outputDir.value.trim(),
     sources: [...sources.value],
     label: "conversion",
+    ocr_language: ocrLanguage.value,
   });
 }
 </script>
@@ -158,7 +166,7 @@ async function run() {
     <h2>Konversi file</h2>
     <p class="panel-note">
       Pilih file TXT, Markdown, SQL, HTML, PDF, DOC, DOCX, PPTX, RTF, ODT, CSV, JSON, XML, XLSX, atau XLS. Setiap file menjadi satu paket di folder
-      output. File sumber tidak diubah, dan paket lama tidak ditimpa.
+      output. File sumber tidak diubah, dan paket lama tidak ditimpa. OCR hanya dipakai untuk halaman PDF tanpa teks.
     </p>
 
     <div class="field">
@@ -202,6 +210,16 @@ async function run() {
       <button type="button" class="button" :disabled="busy" @click="chooseFolder">
         Pilih folder
       </button>
+    </div>
+
+    <div class="field">
+      <label class="inline-field">
+        Bahasa OCR PDF
+        <select v-model="ocrLanguage" class="select" :disabled="busy">
+          <option value="id">Indonesia</option>
+          <option value="en">English</option>
+        </select>
+      </label>
     </div>
 
     <div class="field">
