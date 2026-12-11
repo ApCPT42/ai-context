@@ -1,14 +1,14 @@
 //! File Conversion 4LLM.
 //!
 //! Converts UTF-8 or UTF-16 text files (`.txt`, `.md`, `.markdown`, `.csv`,
-//! `.json`, `.xml`, `.html`, `.htm`), `.docx` documents, `.pptx`
-//! presentations, and `.xlsx` workbooks into a deterministic package:
+//! `.json`, `.xml`, `.html`, `.htm`), `.pdf` files, `.docx` documents,
+//! `.pptx` presentations, and `.xlsx` workbooks into a deterministic package:
 //!
 //! ```text
 //! <output>/<source-stem>__<task-id>/
 //! ├── README.md
 //! ├── manifest.json
-//! ├── content.md          # narrative text; HTML, DOCX, and PPTX become Markdown
+//! ├── content.md          # narrative text; HTML, PDF, DOCX, and PPTX become Markdown
 //! ├── slides/             # one Markdown file per PPTX slide
 //! ├── tables/             # CSV, or a table from JSON/XML/XLSX sheets
 //! ├── metadata/           # JSON data, XML text, workbook inventory, formulas

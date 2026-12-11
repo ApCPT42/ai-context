@@ -209,11 +209,11 @@ fn rejects_binary_content_even_with_text_extension() {
 fn rejects_unsupported_format_and_missing_source() {
     let root = TempRoot::new("errors");
     let output = root.output();
-    let source = root.file("data.pdf", b"%PDF-1.7\n");
+    let source = root.file("data.rtf", b"{\\rtf1 hello}");
     let error = convert(&ConvertRequest::new(
         source.as_path(),
         output.as_path(),
-        "task-pdf",
+        "task-rtf",
     ))
     .unwrap_err();
     assert!(matches!(&error, ConvertError::UnsupportedFormat { .. }));

@@ -10,7 +10,7 @@ pub enum ConvertError {
     SourceNotFile { path: String },
 
     #[error(
-        "unsupported file type '.{extension}': supported types are .txt, .md, .markdown, .csv, .json, .xml, .html, .htm, .docx, .pptx, and .xlsx"
+        "unsupported file type '.{extension}': supported types are .txt, .md, .markdown, .csv, .json, .xml, .html, .htm, .pdf, .docx, .pptx, and .xlsx"
     )]
     UnsupportedFormat { extension: String },
 
@@ -40,6 +40,12 @@ pub enum ConvertError {
 
     #[error("PPTX could not be read: {message}")]
     InvalidPptx { message: String },
+
+    #[error("PDF could not be read: {message}")]
+    InvalidPdf { message: String },
+
+    #[error("PDF engine is not available: {message}")]
+    PdfEngineMissing { message: String },
 
     #[error("input is too large ({size} bytes); the limit is {limit} bytes")]
     InputTooLarge { size: u64, limit: u64 },
@@ -86,6 +92,8 @@ impl ConvertError {
             Self::InvalidXlsx { .. } => "invalid_xlsx",
             Self::InvalidDocx { .. } => "invalid_docx",
             Self::InvalidPptx { .. } => "invalid_pptx",
+            Self::InvalidPdf { .. } => "invalid_pdf",
+            Self::PdfEngineMissing { .. } => "pdf_engine_missing",
             Self::InputTooLarge { .. } => "input_too_large",
             Self::OutputNotDir { .. } => "output_not_dir",
             Self::OutputExists { .. } => "output_exists",

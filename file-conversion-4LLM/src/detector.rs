@@ -18,6 +18,7 @@ pub enum Format {
     Json,
     Xml,
     Html,
+    Pdf,
     Docx,
     Pptx,
     Xlsx,
@@ -33,6 +34,7 @@ impl Format {
             Self::Json => "json",
             Self::Xml => "xml",
             Self::Html => "html",
+            Self::Pdf => "pdf",
             Self::Docx => "docx",
             Self::Pptx => "pptx",
             Self::Xlsx => "xlsx",
@@ -83,6 +85,7 @@ pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
         "json" => Format::Json,
         "xml" => Format::Xml,
         "html" | "htm" => Format::Html,
+        "pdf" => Format::Pdf,
         "docx" => Format::Docx,
         "pptx" => Format::Pptx,
         "xlsx" => Format::Xlsx,
@@ -93,9 +96,14 @@ pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
 
     let head = read_head(path)?;
     if let Some(kind) = sniff_binary(&head) {
-        // Office packages are ZIP archives by design. Other binary signatures still fail.
-        let is_package = matches!(format, Format::Xlsx | Format::Docx | Format::Pptx);
-        if !(is_package && kind.contains("ZIP")) {
+        // Office packages are ZIP archives; PDF is a PDF file. Other binary
+        // signatures still fail, even when the extension claims otherwise.
+        let allowed = match format {
+            Format::Xlsx | Format::Docx | Format::Pptx => kind.contains("ZIP"),
+            Format::Pdf => kind.contains("PDF"),
+            _ => false,
+        };
+        if !allowed {
             return Err(ConvertError::BinaryInput {
                 path: path.display().to_string(),
                 kind: kind.to_string(),

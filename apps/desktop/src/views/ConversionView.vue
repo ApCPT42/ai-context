@@ -10,7 +10,7 @@ import TaskPanel from "../components/TaskPanel.vue";
     </header>
 
     <p class="notice">
-      Tahap ini mengonversi TXT, Markdown, HTML, DOCX, PPTX, CSV, JSON, XML, dan XLSX. Konversi berjalan lokal, dan
+      Tahap ini mengonversi TXT, Markdown, HTML, PDF, DOCX, PPTX, CSV, JSON, XML, dan XLSX. Konversi berjalan lokal, dan
       file sumber tidak diubah. Folder output boleh di mana saja, di drive mana pun. Satu file
       yang gagal tidak menghentikan file lain; setiap file mendapat status sukses, partial, atau
       gagal.
@@ -23,6 +23,7 @@ import TaskPanel from "../components/TaskPanel.vue";
       <ul>
         <li>TXT dan Markdown menjadi <code>content.md</code></li>
         <li>HTML menjadi Markdown, dengan tabel dan tautan gambar</li>
+        <li>PDF menjadi Markdown per halaman; halaman scan diberi peringatan tanpa OCR</li>
         <li>DOCX menjadi Markdown, dengan heading, tabel, dan gambar</li>
         <li>PPTX menjadi Markdown per slide di <code>slides/</code>, dengan catatan pembicara</li>
         <li>CSV menjadi tabel bersih di <code>tables/</code></li>
