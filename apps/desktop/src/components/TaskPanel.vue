@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { describeIpcError, pickDirectory, pickFiles } from "../services/ipc";
+import { describeIpcError, pickDirectory, pickFiles, type FileStatus } from "../services/ipc";
 import { useTask } from "../composables/useTask";
 
 const SUPPORTED_EXTENSIONS = ["txt", "md", "markdown", "csv", "json", "xml", "xlsx"];
@@ -16,7 +16,7 @@ const {
   totalRows,
   elapsedMs,
   errorText,
-  artifacts,
+  files,
   busy,
   barWidth,
   start,
@@ -27,8 +27,14 @@ const ready = computed(
   () => !busy.value && outputDir.value.trim() !== "" && sources.value.length > 0,
 );
 
+const successCount = computed(
+  () => files.value.filter((file) => file.status === "success").length,
+);
 const partialCount = computed(
-  () => artifacts.value.filter((item) => item.kind === "package_partial").length,
+  () => files.value.filter((file) => file.status === "partial").length,
+);
+const failedCount = computed(
+  () => files.value.filter((file) => file.status === "failed").length,
 );
 
 const statusText = computed(() => {
@@ -38,6 +44,9 @@ const statusText = computed(() => {
     case "cancelling":
       return "Membatalkan";
     case "succeeded":
+      if (failedCount.value > 0) {
+        return "Selesai dengan file gagal";
+      }
       return partialCount.value > 0 ? "Selesai dengan peringatan" : "Selesai";
     case "cancelled":
       return "Dibatalkan";
@@ -50,11 +59,37 @@ const statusText = computed(() => {
   }
 });
 
-const succeededText = computed(() =>
-  partialCount.value === 0
-    ? "Selesai. Semua paket sudah ditulis ke folder output."
-    : `Selesai dengan peringatan. ${partialCount.value} paket berstatus partial. Periksa README.md di paket itu.`,
-);
+const resultText = computed(() => {
+  if (files.value.length === 0) {
+    return "";
+  }
+  const parts = [`${successCount.value} sukses`];
+  if (partialCount.value > 0) {
+    parts.push(`${partialCount.value} partial`);
+  }
+  if (failedCount.value > 0) {
+    parts.push(`${failedCount.value} gagal`);
+  }
+  const summary = `${files.value.length} file: ${parts.join(", ")}.`;
+  if (failedCount.value > 0) {
+    return `Selesai dengan peringatan. ${summary} File yang gagal tidak menulis paket; alasannya ada di daftar.`;
+  }
+  if (partialCount.value > 0) {
+    return `Selesai dengan peringatan. ${summary} Periksa README.md di paket partial.`;
+  }
+  return `Selesai. ${summary}`;
+});
+
+function fileStatusLabel(status: FileStatus): string {
+  switch (status) {
+    case "success":
+      return "Sukses";
+    case "partial":
+      return "Partial";
+    case "failed":
+      return "Gagal";
+  }
+}
 
 function baseName(path: string): string {
   const parts = path.split(/[\\/]/);
@@ -186,16 +221,24 @@ async function run() {
     <p
       v-if="status === 'succeeded'"
       class="status-line"
-      :class="{ 'warning-text': partialCount > 0 }"
+      :class="{ 'warning-text': partialCount > 0 || failedCount > 0 }"
     >
-      {{ succeededText }}
+      {{ resultText }}
     </p>
     <p v-if="errorText" class="error-text">{{ errorText }}</p>
 
-    <ul v-if="artifacts.length" class="artifacts">
-      <li v-for="item in artifacts" :key="item.path">
-        {{ item.kind === "package_partial" ? "Paket partial" : "Paket" }}:
-        <code>{{ item.path }}</code>
+    <ul v-if="files.length" class="results">
+      <li v-for="file in files" :key="file.source" class="result">
+        <span class="result-status" :class="`result-${file.status}`">
+          {{ fileStatusLabel(file.status) }}
+        </span>
+        <div class="result-body">
+          <span class="file-name">{{ file.name }}</span>
+          <span v-if="file.artifact" class="file-path">{{ file.artifact }}</span>
+          <span v-else-if="file.message" class="result-error">
+            {{ file.code }}: {{ file.message }}
+          </span>
+        </div>
       </li>
     </ul>
   </div>

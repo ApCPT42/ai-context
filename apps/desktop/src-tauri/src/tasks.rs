@@ -19,7 +19,8 @@ use tauri::ipc::Channel;
 
 use crate::sql_worker::{self, WorkerControl};
 use crate::types::{
-    ArtifactRef, IpcError, TaskEvent, TaskKind, TaskPhase, TaskRequest, TaskSnapshot, TaskStatus,
+    ArtifactRef, FileOutcome, FileStatus, IpcError, TaskEvent, TaskKind, TaskPhase, TaskRequest,
+    TaskSnapshot, TaskStatus,
 };
 
 #[cfg(test)]
@@ -131,8 +132,10 @@ struct ConversionPlan {
     output_dir: PathBuf,
 }
 
-/// Only usability checks live here: every file must exist and the output
-/// folder must already be a folder. No folder allowlist is applied.
+/// Only usability checks live here: paths must be absolute and the output
+/// folder must already be a folder. No folder allowlist is applied. A missing
+/// file is not a batch error; `run_conversion` records it as a per-file failure
+/// so the other files still convert (PRD FC-05).
 fn validate_conversion(request: &TaskRequest) -> Result<ConversionPlan, IpcError> {
     validate(request)?;
 
@@ -157,12 +160,6 @@ fn validate_conversion(request: &TaskRequest) -> Result<ConversionPlan, IpcError
                 "Path file sumber harus absolut.",
             ));
         }
-        if !path.is_file() {
-            return Err(IpcError::new(
-                "source_not_found",
-                format!("File sumber tidak ditemukan: {}", path.display()),
-            ));
-        }
         sources.push(path);
     }
 
@@ -180,7 +177,9 @@ fn validate_conversion(request: &TaskRequest) -> Result<ConversionPlan, IpcError
 }
 
 /// Real conversion through the Rust engine. Files run one at a time, and a
-/// cancel stops the queue after the file that is already running.
+/// cancel stops the queue after the file that is already running. One failed
+/// file never stops the batch (PRD FC-05); the task only fails when every file
+/// fails.
 pub fn start_conversion(
     registry: &TaskRegistry,
     request: TaskRequest,
@@ -202,6 +201,7 @@ pub fn start_conversion(
         elapsed_ms: 0,
         message: None,
         artifacts: Vec::new(),
+        files: Vec::new(),
     };
 
     let handle = TaskHandle {
@@ -248,7 +248,9 @@ fn run_conversion(
     });
 
     let mut artifacts: Vec<ArtifactRef> = Vec::new();
+    let mut files: Vec<FileOutcome> = Vec::new();
     let mut partial_packages = 0u64;
+    let mut failed_files = 0u64;
 
     for (index, source) in plan.sources.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
@@ -256,35 +258,31 @@ fn run_conversion(
             return;
         }
 
-        let request =
-            ConvertRequest::new(source, &plan.output_dir, task_id.clone()).with_mode(Mode::Smart);
-
-        match convert(&request) {
-            Ok(outcome) => {
-                let kind = if outcome.manifest.status == PackageStatus::Partial {
-                    partial_packages += 1;
-                    "package_partial"
-                } else {
-                    "package"
-                };
-                artifacts.push(ArtifactRef {
-                    kind: kind.to_string(),
-                    path: outcome.package_dir.display().to_string(),
-                });
-            }
-            Err(error) => {
-                seq += 1;
-                finish_failed(
-                    &task_id,
-                    &channel,
-                    &state,
-                    seq,
-                    error.code(),
-                    &format!("{}: {error}", file_label(source)),
-                );
-                return;
-            }
+        // FC-05: a bad file never stops the batch. Every file gets its own
+        // outcome, and the loop always moves on to the next source.
+        let (file, artifact) = convert_source(source, &plan.output_dir, &task_id);
+        match file.status {
+            FileStatus::Failed => failed_files += 1,
+            FileStatus::Partial => partial_packages += 1,
+            FileStatus::Success => {}
         }
+        if let Some(artifact) = artifact {
+            artifacts.push(artifact);
+        }
+        files.push(file.clone());
+
+        seq += 1;
+        send(
+            &channel,
+            TaskEvent::FileFinished {
+                task_id: task_id.clone(),
+                seq,
+                file,
+            },
+        );
+        update(&state, |snapshot| {
+            snapshot.files = files.clone();
+        });
 
         let done = (index + 1) as u64;
         let percent = (done * 100 / total) as u8;
@@ -316,11 +314,44 @@ fn run_conversion(
     }
 
     let elapsed_ms = started.elapsed().as_millis() as u64;
-    let message = if partial_packages == 0 {
+
+    // The task fails only when nothing usable was written. Some failures with
+    // at least one package still count as a finished batch with warnings.
+    if failed_files == total {
+        let message = format!(
+            "Konversi gagal. Semua {total} file gagal. Lihat daftar file untuk alasannya."
+        );
+        seq += 1;
+        send(
+            &channel,
+            TaskEvent::Failed {
+                task_id: task_id.clone(),
+                seq,
+                code: "batch_failed".to_string(),
+                message: message.clone(),
+            },
+        );
+        update(&state, |snapshot| {
+            snapshot.status = TaskStatus::Failed;
+            snapshot.phase = TaskPhase::Publish;
+            snapshot.rows = total;
+            snapshot.percent = Some(100);
+            snapshot.elapsed_ms = elapsed_ms;
+            snapshot.files = files;
+            snapshot.message = Some(message);
+        });
+        return;
+    }
+
+    let mut message = if failed_files == 0 {
         format!("Konversi selesai. {total} paket sudah ditulis.")
     } else {
-        format!("Konversi selesai. {total} paket ditulis, {partial_packages} berstatus partial.")
+        let succeeded = total - failed_files;
+        format!("Konversi selesai. {succeeded} dari {total} file berhasil, {failed_files} gagal.")
     };
+    if partial_packages > 0 {
+        message.push_str(&format!(" {partial_packages} paket berstatus partial."));
+    }
 
     seq += 1;
     send(
@@ -339,8 +370,75 @@ fn run_conversion(
         snapshot.percent = Some(100);
         snapshot.elapsed_ms = elapsed_ms;
         snapshot.artifacts = artifacts;
+        snapshot.files = files;
         snapshot.message = Some(message);
     });
+}
+
+/// Convert one source file and describe the result without failing the batch.
+fn convert_source(
+    source: &Path,
+    output_dir: &Path,
+    task_id: &str,
+) -> (FileOutcome, Option<ArtifactRef>) {
+    let name = file_label(source);
+    let source_path = source.display().to_string();
+
+    if !source.is_file() {
+        return (
+            FileOutcome {
+                source: source_path,
+                name,
+                status: FileStatus::Failed,
+                artifact: None,
+                code: Some("source_not_found".to_string()),
+                message: Some("File sumber tidak ditemukan atau bukan file.".to_string()),
+            },
+            None,
+        );
+    }
+
+    let request = ConvertRequest::new(source, output_dir, task_id).with_mode(Mode::Smart);
+
+    match convert(&request) {
+        Ok(outcome) => {
+            let partial = outcome.manifest.status == PackageStatus::Partial;
+            let artifact = ArtifactRef {
+                kind: if partial {
+                    "package_partial".to_string()
+                } else {
+                    "package".to_string()
+                },
+                path: outcome.package_dir.display().to_string(),
+            };
+            (
+                FileOutcome {
+                    source: source_path,
+                    name,
+                    status: if partial {
+                        FileStatus::Partial
+                    } else {
+                        FileStatus::Success
+                    },
+                    artifact: Some(artifact.path.clone()),
+                    code: None,
+                    message: None,
+                },
+                Some(artifact),
+            )
+        }
+        Err(error) => (
+            FileOutcome {
+                source: source_path,
+                name,
+                status: FileStatus::Failed,
+                artifact: None,
+                code: Some(error.code().to_string()),
+                message: Some(truncate(&error.to_string(), 500)),
+            },
+            None,
+        ),
+    }
 }
 
 fn file_label(path: &Path) -> String {
@@ -397,6 +495,7 @@ pub fn start_mock(
         elapsed_ms: 0,
         message: None,
         artifacts: Vec::new(),
+        files: Vec::new(),
     };
 
     let handle = TaskHandle {
@@ -436,6 +535,7 @@ pub fn start_sql(
         elapsed_ms: 0,
         message: None,
         artifacts: Vec::new(),
+        files: Vec::new(),
     };
 
     let handle = TaskHandle {
@@ -1060,6 +1160,13 @@ mod tests {
             (Self { events }, channel)
         }
 
+        fn events(&self) -> Vec<serde_json::Value> {
+            self.events
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        }
+
         fn names(&self) -> Vec<String> {
             self.events
                 .lock()
@@ -1149,11 +1256,10 @@ mod tests {
             Some("sources_missing".to_string())
         );
 
+        // FC-05: a missing file is not a batch-level error. The run reports it
+        // per file and keeps the other files going.
         conversion.sources = vec![root.join("hilang.txt").display().to_string()];
-        assert_eq!(
-            validate_conversion(&conversion).err().map(|error| error.code),
-            Some("source_not_found".to_string())
-        );
+        assert!(validate_conversion(&conversion).is_ok());
 
         conversion.sources = vec![source.display().to_string()];
         conversion.output_dir = root.join("tidak-ada").display().to_string();
@@ -1225,6 +1331,94 @@ mod tests {
                 .as_deref()
                 .unwrap_or_default()
                 .contains("partial")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn batch_continues_after_a_malformed_file() {
+        let root = test_dir("konversi-batch");
+        let output = root.join("out");
+        std::fs::create_dir(&output).expect("folder output dibuat");
+
+        let good = root.join("baik.csv");
+        std::fs::write(&good, b"kode,nama\n001,Budi\n").expect("file sumber dibuat");
+        let bad = root.join("rusak.json");
+        std::fs::write(&bad, b"{ bukan json").expect("file rusak dibuat");
+        let missing = root.join("hilang.txt");
+
+        let registry = TaskRegistry::default();
+        let (collector, channel) = Collector::new();
+        let mut conversion = request(&output.display().to_string());
+        conversion.sources = vec![
+            bad.display().to_string(),
+            good.display().to_string(),
+            missing.display().to_string(),
+        ];
+
+        let started = start_conversion(&registry, conversion, channel).expect("task mulai");
+        collector.wait_for("completed");
+
+        let finished: Vec<serde_json::Value> = collector
+            .events()
+            .into_iter()
+            .filter(|event| event["event"] == "file_finished")
+            .collect();
+        assert_eq!(finished.len(), 3, "setiap file punya satu hasil");
+        assert_eq!(finished[0]["file"]["name"], "rusak.json");
+        assert_eq!(finished[0]["file"]["status"], "failed");
+        assert_eq!(finished[0]["file"]["code"], "invalid_json");
+        assert_eq!(finished[1]["file"]["status"], "success");
+        assert_eq!(finished[2]["file"]["status"], "failed");
+        assert_eq!(finished[2]["file"]["code"], "source_not_found");
+
+        let finished = snapshot(&registry, &started.task_id).expect("snapshot ada");
+        assert_eq!(finished.status, TaskStatus::Succeeded);
+        assert_eq!(finished.rows, 3);
+        assert_eq!(finished.files.len(), 3);
+        assert_eq!(finished.artifacts.len(), 1);
+        let message = finished.message.unwrap_or_default();
+        assert!(message.contains("1 dari 3"), "{message}");
+        assert!(message.contains("2 gagal"), "{message}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn batch_fails_only_when_every_file_fails() {
+        let root = test_dir("konversi-gagal");
+        let output = root.join("out");
+        std::fs::create_dir(&output).expect("folder output dibuat");
+        let first = root.join("satu.json");
+        std::fs::write(&first, b"bukan json").expect("file rusak dibuat");
+        let second = root.join("dua.json");
+        std::fs::write(&second, b"{ juga rusak").expect("file rusak dibuat");
+
+        let registry = TaskRegistry::default();
+        let (collector, channel) = Collector::new();
+        let mut conversion = request(&output.display().to_string());
+        conversion.sources = vec![first.display().to_string(), second.display().to_string()];
+
+        let started = start_conversion(&registry, conversion, channel).expect("task mulai");
+        collector.wait_for("failed");
+
+        let finished = snapshot(&registry, &started.task_id).expect("snapshot ada");
+        assert_eq!(finished.status, TaskStatus::Failed);
+        assert_eq!(finished.files.len(), 2);
+        assert!(
+            finished
+                .files
+                .iter()
+                .all(|file| file.status == FileStatus::Failed)
+        );
+        assert!(finished.artifacts.is_empty());
+        assert!(
+            finished
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Semua 2 file gagal")
         );
 
         let _ = std::fs::remove_dir_all(&root);

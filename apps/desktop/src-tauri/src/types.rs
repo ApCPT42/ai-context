@@ -61,6 +61,31 @@ pub struct ArtifactRef {
     pub path: String,
 }
 
+/// Result of one source file in a conversion batch (PRD FC-05).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileStatus {
+    Success,
+    Partial,
+    Failed,
+}
+
+/// Per-file outcome, so one bad input cannot hide the rest of the batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileOutcome {
+    /// Absolute source path, kept for the file list in the UI.
+    pub source: String,
+    /// File name only, without the folder.
+    pub name: String,
+    pub status: FileStatus,
+    /// Package folder when a package was written.
+    pub artifact: Option<String>,
+    /// Stable error code, set only when the file failed.
+    pub code: Option<String>,
+    /// Short error text, set only when the file failed.
+    pub message: Option<String>,
+}
+
 /// One message of the progress stream. Serialized with the `event` tag.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
@@ -79,6 +104,11 @@ pub enum TaskEvent {
         total_rows: Option<u64>,
         percent: Option<u8>,
         elapsed_ms: u64,
+    },
+    FileFinished {
+        task_id: String,
+        seq: u64,
+        file: FileOutcome,
     },
     Completed {
         task_id: String,
@@ -113,6 +143,9 @@ pub struct TaskSnapshot {
     pub elapsed_ms: u64,
     pub message: Option<String>,
     pub artifacts: Vec<ArtifactRef>,
+    /// One entry per source file, filled as each file finishes.
+    #[serde(default)]
+    pub files: Vec<FileOutcome>,
 }
 
 /// Typed error returned by every command. Never carries a raw stack trace.
@@ -182,6 +215,7 @@ mod tests {
             elapsed_ms: 120,
             message: None,
             artifacts: vec![],
+            files: vec![],
         };
 
         let text = serde_json::to_string(&snapshot).expect("snapshot serializes");

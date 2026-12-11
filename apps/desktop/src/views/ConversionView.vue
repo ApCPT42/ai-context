@@ -11,7 +11,9 @@ import TaskPanel from "../components/TaskPanel.vue";
 
     <p class="notice">
       Tahap ini mengonversi TXT, Markdown, CSV, JSON, XML, dan XLSX. Konversi berjalan lokal, dan
-      file sumber tidak diubah. Folder output boleh di mana saja, di drive mana pun.
+      file sumber tidak diubah. Folder output boleh di mana saja, di drive mana pun. Satu file
+      yang gagal tidak menghentikan file lain; setiap file mendapat status sukses, partial, atau
+      gagal.
     </p>
 
     <TaskPanel />

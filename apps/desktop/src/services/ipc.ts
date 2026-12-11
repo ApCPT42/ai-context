@@ -37,6 +37,21 @@ export interface ArtifactRef {
   path: string;
 }
 
+export type FileStatus = "success" | "partial" | "failed";
+
+/** Result of one source file in a conversion batch. */
+export interface FileOutcome {
+  source: string;
+  name: string;
+  status: FileStatus;
+  /** Package folder when a package was written. */
+  artifact: string | null;
+  /** Stable error code, set only when the file failed. */
+  code: string | null;
+  /** Short error text, set only when the file failed. */
+  message: string | null;
+}
+
 export interface TaskSnapshot {
   task_id: string;
   kind: TaskKind;
@@ -49,6 +64,8 @@ export interface TaskSnapshot {
   elapsed_ms: number;
   message: string | null;
   artifacts: ArtifactRef[];
+  /** One entry per source file, filled as each file finishes. */
+  files: FileOutcome[];
 }
 
 export interface IpcError {
@@ -68,6 +85,7 @@ export type TaskEvent =
       percent: number | null;
       elapsed_ms: number;
     }
+  | { event: "file_finished"; task_id: string; seq: number; file: FileOutcome }
   | { event: "completed"; task_id: string; seq: number; elapsed_ms: number; artifacts: ArtifactRef[] }
   | { event: "cancelled"; task_id: string; seq: number; elapsed_ms: number }
   | { event: "failed"; task_id: string; seq: number; code: string; message: string };

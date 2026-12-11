@@ -4,6 +4,7 @@ import {
   describeIpcError,
   startTask,
   type ArtifactRef,
+  type FileOutcome,
   type TaskEvent,
   type TaskKind,
   type TaskPhase,
@@ -22,6 +23,7 @@ export function useTask(kind: TaskKind) {
   const elapsedMs = ref(0);
   const errorText = ref("");
   const artifacts = ref<ArtifactRef[]>([]);
+  const files = ref<FileOutcome[]>([]);
 
   const busy = computed(() => status.value === "running" || status.value === "cancelling");
   const barWidth = computed(() => `${percent.value ?? 0}%`);
@@ -36,6 +38,7 @@ export function useTask(kind: TaskKind) {
     elapsedMs.value = 0;
     errorText.value = "";
     artifacts.value = [];
+    files.value = [];
   }
 
   function handleEvent(event: TaskEvent) {
@@ -58,6 +61,9 @@ export function useTask(kind: TaskKind) {
         totalRows.value = event.total_rows;
         percent.value = event.percent;
         elapsedMs.value = event.elapsed_ms;
+        break;
+      case "file_finished":
+        files.value = [...files.value, event.file];
         break;
       case "completed":
         status.value = "succeeded";
@@ -124,6 +130,7 @@ export function useTask(kind: TaskKind) {
     elapsedMs,
     errorText,
     artifacts,
+    files,
     busy,
     barWidth,
     start,
