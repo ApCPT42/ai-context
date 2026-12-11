@@ -246,6 +246,58 @@ fn odt_with_image(href: &str, include_part: bool) -> Vec<u8> {
 }
 
 #[test]
+fn odt_ordered_list_numbering_is_reported() {
+    let root = TempRoot::new("odt-ordered");
+    let output = root.output();
+    let content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0">
+<office:automatic-styles>
+  <text:list-style style:name="L1">
+    <text:list-level-style-number text:level="1" style:num-format="1"/>
+  </text:list-style>
+</office:automatic-styles>
+<office:body><office:text>
+  <text:list text:style-name="L1">
+    <text:list-item><text:p>Satu</text:p></text:list-item>
+    <text:list-item><text:p>Dua</text:p></text:list-item>
+  </text:list>
+</office:text></office:body>
+</office:document-content>"#;
+
+    let bytes = package_bytes(&[
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.text",
+        ),
+        ("content.xml", content.as_bytes()),
+    ]);
+    let source = root.file("angka.odt", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-odt-ordered",
+    ))
+    .unwrap();
+
+    let markdown = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(markdown.contains("- Satu"), "{markdown}");
+    assert!(markdown.contains("- Dua"), "{markdown}");
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "LIST_NUMBERING_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
 fn odt_unsupported_media_is_not_reported_as_missing() {
     let root = TempRoot::new("odt-media");
     let output = root.output();

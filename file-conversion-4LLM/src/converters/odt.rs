@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::Cursor;
 
 use zip::ZipArchive;
@@ -41,12 +42,23 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         .child("text")
         .ok_or_else(|| invalid("the document has no office:text body"))?;
 
+    let mut list_styles = HashMap::new();
+    collect_list_styles(&document, &mut list_styles);
+    if let Some(styles) = ooxml::part_text(&mut zip, "styles.xml").map_err(|error| invalid(&error))?
+        && let Ok(root) = xmltree::parse(&styles)
+        && let Some(document_styles) = root.child("document-styles")
+    {
+        collect_list_styles(&document_styles, &mut list_styles);
+    }
+
     let mut renderer = Renderer {
         media: MediaStore::default(),
+        list_styles,
         blocks: Vec::new(),
         paragraphs: 0,
         headings: 0,
         list_items: 0,
+        ordered_lists: 0,
         tables: 0,
         notes: 0,
         annotations: 0,
@@ -70,6 +82,15 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             &format!(
                 "{} comment or annotation group(s) were not extracted.",
                 renderer.annotations
+            ),
+        ));
+    }
+    if renderer.ordered_lists > 0 {
+        warnings.push(warning(
+            "LIST_NUMBERING_NOT_EXTRACTED",
+            &format!(
+                "{} ordered list(s) were written as bullet lists; their numbering is not kept.",
+                renderer.ordered_lists
             ),
         ));
     }
@@ -138,12 +159,35 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     })
 }
 
+/// Collect list styles by name. `true` means some level uses numbering.
+fn collect_list_styles(document: &Element, styles: &mut HashMap<String, bool>) {
+    for container in ["automatic-styles", "styles"] {
+        let Some(parent) = document.child(container) else {
+            continue;
+        };
+        for style in parent.children_named("list-style") {
+            let Some(name) = style.attr("name") else {
+                continue;
+            };
+            let ordered = style.children.iter().any(|node| {
+                matches!(node, Node::Element(element) if element.name == "list-level-style-number")
+            });
+            styles
+                .entry(name.to_string())
+                .and_modify(|value| *value |= ordered)
+                .or_insert(ordered);
+        }
+    }
+}
+
 struct Renderer {
     media: MediaStore,
+    list_styles: HashMap<String, bool>,
     blocks: Vec<String>,
     paragraphs: usize,
     headings: usize,
     list_items: usize,
+    ordered_lists: usize,
     tables: usize,
     notes: usize,
     annotations: usize,
@@ -215,6 +259,14 @@ impl Renderer {
         depth: usize,
     ) -> Result<(), ConvertError> {
         let indent = " ".repeat(depth * 2);
+        if list
+            .attr("style-name")
+            .and_then(|name| self.list_styles.get(name))
+            .copied()
+            .unwrap_or(false)
+        {
+            self.ordered_lists += 1;
+        }
         for item in list.children_named("list-item") {
             for node in &item.children {
                 let Node::Element(element) = node else {
