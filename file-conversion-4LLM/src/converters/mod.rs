@@ -35,7 +35,7 @@ pub(crate) fn convert(
     text: &str,
 ) -> Result<Converted, ConvertError> {
     match format {
-        Format::Txt | Format::Md => text::convert(format, text),
+        Format::Txt | Format::Md | Format::Sql => text::convert(format, text),
         Format::Csv => csv::convert(source_stem, text),
         Format::Json => json::convert(source_stem, text),
         Format::Xml => xml::convert(source_stem, text),

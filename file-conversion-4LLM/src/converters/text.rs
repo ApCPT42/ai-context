@@ -4,7 +4,7 @@ use crate::error::ConvertError;
 
 /// Render decoded text as `content.md`.
 ///
-/// TXT and Markdown are passthrough in stage 2. Later stages add structure for
+/// TXT, Markdown, and SQL are passthrough. Later stages add structure for
 /// tables, headings, and metadata without changing this entry point.
 pub(crate) fn convert(_format: Format, text: &str) -> Result<Converted, ConvertError> {
     Ok(Converted {

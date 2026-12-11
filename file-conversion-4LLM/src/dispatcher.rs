@@ -108,7 +108,13 @@ pub fn convert(request: &ConvertRequest) -> Result<ConversionOutcome, ConvertErr
         Format::Pdf => converters::pdf::convert(&bytes)?,
         Format::Rtf => converters::rtf::convert(&bytes)?,
         Format::Odt => converters::odt::convert(&bytes)?,
-        Format::Txt | Format::Md | Format::Csv | Format::Json | Format::Xml | Format::Html => {
+        Format::Txt
+        | Format::Md
+        | Format::Sql
+        | Format::Csv
+        | Format::Json
+        | Format::Xml
+        | Format::Html => {
             let text = crate::text::decode(&bytes, &request.source)?;
             let mut converted = converters::convert(detection.format, &source_stem, &text)?;
             if text.is_empty() && !matches!(detection.format, Format::Json | Format::Xml) {

@@ -14,6 +14,7 @@ const HEAD_BYTES: usize = 8 * 1024;
 pub enum Format {
     Txt,
     Md,
+    Sql,
     Csv,
     Json,
     Xml,
@@ -34,6 +35,7 @@ impl Format {
         match self {
             Self::Txt => "txt",
             Self::Md => "md",
+            Self::Sql => "sql",
             Self::Csv => "csv",
             Self::Json => "json",
             Self::Xml => "xml",
@@ -89,6 +91,7 @@ pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
     let format = match extension.as_str() {
         "txt" => Format::Txt,
         "md" | "markdown" => Format::Md,
+        "sql" => Format::Sql,
         "csv" => Format::Csv,
         "json" => Format::Json,
         "xml" => Format::Xml,

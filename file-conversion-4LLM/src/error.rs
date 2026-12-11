@@ -10,7 +10,7 @@ pub enum ConvertError {
     SourceNotFile { path: String },
 
     #[error(
-        "unsupported file type '.{extension}': supported types are .txt, .md, .markdown, .csv, .json, .xml, .html, .htm, .pdf, .doc, .docx, .pptx, .xlsx, .xls, .rtf, and .odt"
+        "unsupported file type '.{extension}': supported types are .txt, .md, .markdown, .sql, .csv, .json, .xml, .html, .htm, .pdf, .doc, .docx, .pptx, .xlsx, .xls, .rtf, and .odt"
     )]
     UnsupportedFormat { extension: String },
 

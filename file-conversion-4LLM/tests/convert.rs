@@ -162,6 +162,38 @@ fn normalizes_markdown_bom_and_crlf() {
 }
 
 #[test]
+fn passes_sql_text_through_content() {
+    let root = TempRoot::new("sql");
+    let output = root.output();
+    let bytes: &[u8] =
+        b"\xEF\xBB\xBFSELECT kode, nama\r\nFROM pelanggan\r\nWHERE aktif = 1; -- komentar\r\n";
+    let source = root.file("laporan.SQL", bytes);
+
+    let detection = detect_file(&source).unwrap();
+    assert_eq!(detection.format, Format::Sql);
+    assert_eq!(detection.extension, "sql");
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-sql",
+    ))
+    .unwrap();
+
+    assert_eq!(
+        fs::read_to_string(outcome.package_dir.join("content.md")).unwrap(),
+        "SELECT kode, nama\nFROM pelanggan\nWHERE aktif = 1; -- komentar\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.source.format, "sql");
+    assert_eq!(manifest.status, Status::Success);
+    assert_eq!(manifest.artifacts[0].kind, "content");
+    assert_eq!(manifest.artifacts[0].path, "content.md");
+    assert_eq!(manifest.source.sha256, sha256_hex(bytes));
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+}
+
+#[test]
 fn decodes_utf16le_with_bom() {
     let root = TempRoot::new("utf16");
     let output = root.output();
