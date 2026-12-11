@@ -53,6 +53,10 @@ pub struct TaskRequest {
     /// Absolute path to a SQLite file the user picked. Used by `sql_export`.
     #[serde(default)]
     pub database_path: Option<String>,
+    /// Saved Oracle connection profile. Used by `sql_export` instead of
+    /// `database_path`.
+    #[serde(default)]
+    pub profile_id: Option<String>,
     /// OCR language for scanned PDFs: `id` or `en`.
     #[serde(default)]
     pub ocr_language: Option<String>,
@@ -202,6 +206,7 @@ mod tests {
         assert!(request.format.is_none());
         assert!(request.sql.is_none());
         assert!(request.database_path.is_none());
+        assert!(request.profile_id.is_none());
         assert!(request.ocr_language.is_none());
     }
 

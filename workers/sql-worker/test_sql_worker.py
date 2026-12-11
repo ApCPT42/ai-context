@@ -9,11 +9,15 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sql-query-exporter"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from exporter import make_engine, run_export  # noqa: E402
 from exporter.service import ExportRequest  # noqa: E402
+
+import sql_worker  # noqa: E402
 
 WORKER = Path(__file__).resolve().with_name("sql_worker.py")
 
@@ -74,11 +78,11 @@ class WorkerTest(unittest.TestCase):
             "filename": filename or f"hasil.{extension}",
         }
 
-    def run_worker(self, payload, cancel_on_progress=False):
+    def run_worker(self, payload, cancel_on_progress=False, action="export_query"):
         request = {
             "protocol_version": 1,
             "task_id": "task-test",
-            "action": "export_query",
+            "action": action,
             "payload": payload,
         }
         process = subprocess.Popen(
@@ -199,6 +203,84 @@ class WorkerTest(unittest.TestCase):
 
         self.assertEqual(code, 1, stderr)
         self.assertEqual(events[-1]["code"], "database_missing")
+
+    def test_connection_action_succeeds_for_sqlite(self):
+        events, code, stderr = self.run_worker(
+            {"database": {"driver": "sqlite", "path": str(self.db)}},
+            action="test_connection",
+        )
+
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(events[0]["event"], "started")
+        self.assertEqual(events[-1]["event"], "completed")
+        self.assertEqual(events[-1]["rows"], 1)
+        self.assertFalse(any(event["event"] == "artifact_ready" for event in events))
+
+    def test_oracle_url_uses_structured_fields(self):
+        payload = {
+            "driver": "oracle",
+            "host": "127.0.0.1",
+            "port": 1521,
+            "connect_type": "service_name",
+            "service_name": "XE",
+            "username": "demo",
+            "password": "p@ss word",
+            "client_dir": "",
+        }
+        with patch.object(sql_worker, "make_engine", return_value=object()) as make:
+            sql_worker.oracle_engine(payload)
+
+        url = make.call_args.args[0]["DATABASE_URL"]
+        self.assertEqual(url.username, "demo")
+        self.assertEqual(url.password, "p@ss word")
+        self.assertEqual(url.host, "127.0.0.1")
+        self.assertEqual(url.port, 1521)
+        self.assertEqual(url.query["service_name"], "XE")
+        self.assertNotIn("p@ss word", str(url))
+
+    def test_oracle_connection_needs_a_password(self):
+        payload = {
+            "database": {
+                "driver": "oracle",
+                "host": "127.0.0.1",
+                "port": 1521,
+                "connect_type": "service_name",
+                "service_name": "XE",
+                "username": "demo",
+                "password": "",
+            }
+        }
+        events, code, stderr = self.run_worker(payload, action="test_connection")
+
+        self.assertEqual(code, 1, stderr)
+        self.assertEqual(events[-1]["event"], "error")
+        self.assertEqual(events[-1]["code"], "password_missing")
+
+    def test_oracle_client_folder_must_have_oci_dll(self):
+        client = self.dir / "instantclient"
+        client.mkdir()
+        payload = {
+            "database": {
+                "driver": "oracle",
+                "host": "127.0.0.1",
+                "port": 1521,
+                "connect_type": "service_name",
+                "service_name": "XE",
+                "username": "demo",
+                "password": "rahasia-uji",
+                "client_dir": str(client),
+            }
+        }
+        events, code, stderr = self.run_worker(payload, action="test_connection")
+
+        self.assertEqual(code, 1, stderr)
+        self.assertEqual(events[-1]["code"], "oracle_client_invalid")
+        self.assertNotIn("rahasia-uji", events[-1]["message"])
+
+    def test_error_message_redacts_the_password(self):
+        message = sql_worker.safe_message("gagal login rahasia-uji", "rahasia-uji")
+        self.assertNotIn("rahasia-uji", message)
+        self.assertIn("***", message)
 
 
 if __name__ == "__main__":

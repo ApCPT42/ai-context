@@ -11,6 +11,7 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
+        mpsc::{self, RecvTimeoutError},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -23,6 +24,7 @@ use crate::types::{IpcError, TaskPhase};
 pub const PROTOCOL_VERSION: u32 = 1;
 const MAX_EVENT_LINE: usize = 64 * 1024;
 const CANCEL_GRACE: Duration = Duration::from_secs(5);
+const TEST_TIMEOUT: Duration = Duration::from_secs(25);
 const STDERR_TAIL_LIMIT: usize = 4000;
 
 #[cfg(windows)]
@@ -169,6 +171,13 @@ impl WorkerControl {
         });
     }
 
+    /// Stop a worker that ignored a cancellation or a connection timeout.
+    pub fn kill(&self) {
+        if let Ok(mut child) = self.child.lock() {
+            let _ = child.kill();
+        }
+    }
+
     fn mark_finished(&self) {
         self.finished.store(true, Ordering::SeqCst);
         if let Ok(mut guard) = self.stdin.lock() {
@@ -181,6 +190,104 @@ pub struct Worker {
     pub control: WorkerControl,
     stdout: BufReader<ChildStdout>,
     stderr: Arc<Mutex<String>>,
+}
+
+/// Start a worker, send one `test_connection` request, and wait for its
+/// terminal event. A hung connect is killed after `TEST_TIMEOUT`.
+pub fn test_connection(request: &serde_json::Value) -> Result<u64, IpcError> {
+    let expected_task = request
+        .get("task_id")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let command = resolve()?;
+    let mut worker = spawn(&command)?;
+    worker.send_request(request)?;
+    let control = worker.control.clone();
+
+    let (sender, receiver) = mpsc::channel::<Result<WorkerEvent, String>>();
+    std::thread::spawn(move || {
+        loop {
+            match worker.next_event() {
+                Ok(Some(event)) => {
+                    if sender.send(Ok(event)).is_err() {
+                        break;
+                    }
+                }
+                Ok(None) => {
+                    let _ = sender.send(Err(
+                        "Worker SQL berhenti tanpa status akhir.".to_string(),
+                    ));
+                    break;
+                }
+                Err(message) => {
+                    let _ = sender.send(Err(message));
+                    break;
+                }
+            }
+        }
+        let _ = worker.finish();
+    });
+
+    let deadline = Instant::now() + TEST_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            control.kill();
+            return Err(IpcError::new(
+                "connection_test_timeout",
+                "Uji koneksi melewati batas waktu 25 detik.",
+            ));
+        }
+
+        match receiver.recv_timeout(remaining) {
+            Ok(Ok(event)) => {
+                if event.task_id != expected_task {
+                    control.kill();
+                    return Err(IpcError::new(
+                        "worker_protocol",
+                        "Task ID dari worker tidak cocok.",
+                    ));
+                }
+                match event.event.as_str() {
+                    "started" => {}
+                    "completed" => return Ok(event.elapsed_ms.unwrap_or(0)),
+                    "error" => {
+                        let code = event
+                            .code
+                            .unwrap_or_else(|| "connection_test_failed".to_string());
+                        let message = event
+                            .message
+                            .unwrap_or_else(|| "Uji koneksi gagal.".to_string());
+                        return Err(IpcError::new(&code, message));
+                    }
+                    other => {
+                        control.kill();
+                        return Err(IpcError::new(
+                            "worker_protocol",
+                            format!("Event worker tidak dikenal saat uji koneksi: {other}"),
+                        ));
+                    }
+                }
+            }
+            Ok(Err(message)) => {
+                return Err(IpcError::new("worker_protocol", message));
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                control.kill();
+                return Err(IpcError::new(
+                    "connection_test_timeout",
+                    "Uji koneksi melewati batas waktu 25 detik.",
+                ));
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(IpcError::new(
+                    "worker_protocol",
+                    "Worker SQL berhenti sebelum uji koneksi selesai.",
+                ));
+            }
+        }
+    }
 }
 
 pub fn spawn(command: &WorkerCommand) -> Result<Worker, IpcError> {

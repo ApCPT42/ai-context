@@ -5,10 +5,15 @@ import {
   pickDirectory,
   pickFile,
   revealResult,
+  type ConnectionProfile,
+  type TaskRequest,
 } from "../services/ipc";
 import { useTask } from "../composables/useTask";
+import ConnectionProfiles from "./ConnectionProfiles.vue";
 
+const source = ref<"sqlite" | "oracle">("sqlite");
 const databasePath = ref("");
+const oracleProfile = ref<ConnectionProfile | null>(null);
 const sql = ref("");
 const format = ref("csv");
 const outputDir = ref("");
@@ -29,12 +34,15 @@ const {
   cancel,
 } = useTask("sql_export");
 
-const ready = computed(
-  () =>
-    databasePath.value.trim() !== "" &&
-    sql.value.trim() !== "" &&
-    outputDir.value.trim() !== "",
-);
+const ready = computed(() => {
+  if (sql.value.trim() === "" || outputDir.value.trim() === "") {
+    return false;
+  }
+  if (source.value === "oracle") {
+    return Boolean(oracleProfile.value?.id && oracleProfile.value.has_password);
+  }
+  return databasePath.value.trim() !== "";
+});
 
 const statusText = computed(() => {
   switch (status.value) {
@@ -80,12 +88,17 @@ async function chooseFolder() {
 }
 
 async function run() {
-  await start({
+  const request: Omit<TaskRequest, "kind"> = {
     output_dir: outputDir.value.trim(),
-    database_path: databasePath.value.trim(),
     sql: sql.value,
     format: format.value,
-  });
+  };
+  if (source.value === "oracle") {
+    request.profile_id = oracleProfile.value?.id ?? "";
+  } else {
+    request.database_path = databasePath.value.trim();
+  }
+  await start(request);
 }
 
 async function reveal(path: string) {
@@ -100,13 +113,34 @@ async function reveal(path: string) {
 
 <template>
   <div class="panel">
-    <h2>Ekspor SQLite</h2>
+    <h2>Ekspor SQL</h2>
     <p class="panel-note">
-      Query berjalan read-only pada file SQLite yang Anda pilih. Hasil ditulis ke folder output
-      dengan nama unik, dan file lama tidak ditimpa.
+      Query berjalan read-only. Hasil ditulis ke folder output dengan nama unik, dan file lama
+      tidak ditimpa.
     </p>
 
-    <div class="field">
+    <div class="source-switch">
+      <button
+        type="button"
+        class="button"
+        :class="{ 'button-primary': source === 'sqlite' }"
+        :disabled="busy"
+        @click="source = 'sqlite'"
+      >
+        SQLite
+      </button>
+      <button
+        type="button"
+        class="button"
+        :class="{ 'button-primary': source === 'oracle' }"
+        :disabled="busy"
+        @click="source = 'oracle'"
+      >
+        Oracle 11.2
+      </button>
+    </div>
+
+    <div v-if="source === 'sqlite'" class="field">
       <input
         v-model="databasePath"
         class="path-input"
@@ -119,6 +153,12 @@ async function reveal(path: string) {
         Pilih file
       </button>
     </div>
+
+    <ConnectionProfiles
+      v-else
+      :disabled="busy"
+      @selected="oracleProfile = $event"
+    />
 
     <label class="field-column">
       <span class="field-label">Query</span>

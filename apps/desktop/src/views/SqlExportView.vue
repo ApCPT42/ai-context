@@ -10,8 +10,9 @@ import SqlExportPanel from "../components/SqlExportPanel.vue";
     </header>
 
     <p class="notice">
-      Tahap ini mendukung SQLite dari file yang Anda pilih. Oracle 11.2 sudah dirancang, tetapi
-      belum diuji (not verified). Password tidak disimpan dan tidak dikirim lewat argumen proses.
+      SQLite didukung penuh. Oracle 11.2 memakai Instant Client 19 dan mode Thick. Profil Oracle
+      tetap ditandai belum diverifikasi sampai uji koneksi berhasil. Password disimpan di Windows
+      Credential Manager, bukan di file profil atau argumen proses.
     </p>
 
     <SqlExportPanel />

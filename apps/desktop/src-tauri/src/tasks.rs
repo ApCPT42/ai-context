@@ -19,6 +19,7 @@ use file_conversion_4llm::{
 };
 use tauri::ipc::Channel;
 
+use crate::profiles::{self, ProfileStore};
 use crate::sql_worker::{self, WorkerControl};
 use crate::types::{
     ArtifactRef, FileOutcome, FileStatus, IpcError, TaskEvent, TaskKind, TaskPhase, TaskRequest,
@@ -48,9 +49,12 @@ struct TaskHandle {
     control: Arc<Mutex<Option<WorkerControl>>>,
 }
 
+// Do not derive Debug here: `database` holds the Oracle password.
 struct SqlPlan {
     sql: String,
-    database_path: String,
+    /// Database payload for the worker. Oracle passwords stay in memory and
+    /// travel on stdin only.
+    database: serde_json::Value,
     format: String,
     output_dir: PathBuf,
     filename: String,
@@ -77,33 +81,19 @@ pub fn validate(request: &TaskRequest) -> Result<(), IpcError> {
     Ok(())
 }
 
-fn validate_sql(request: &TaskRequest, task_id: &str) -> Result<SqlPlan, IpcError> {
+fn validate_sql(
+    request: &TaskRequest,
+    task_id: &str,
+    profile_store: Option<&ProfileStore>,
+) -> Result<SqlPlan, IpcError> {
     validate(request)?;
-
-    let database_path = request.database_path.as_deref().unwrap_or("").trim();
-    if database_path.is_empty() {
-        return Err(IpcError::new(
-            "database_path_missing",
-            "Pilih file database SQLite dulu.",
-        ));
-    }
-    let database = Path::new(database_path);
-    if !database.is_absolute() {
-        return Err(IpcError::new(
-            "database_path_not_absolute",
-            "Path database harus absolut.",
-        ));
-    }
-    if !database.is_file() {
-        return Err(IpcError::new(
-            "database_not_found",
-            "File database tidak ditemukan.",
-        ));
-    }
 
     let sql = request.sql.as_deref().unwrap_or("").trim();
     if sql.is_empty() {
-        return Err(IpcError::new("sql_missing", "Isi query dulu sebelum memulai ekspor."));
+        return Err(IpcError::new(
+            "sql_missing",
+            "Isi query dulu sebelum memulai ekspor.",
+        ));
     }
 
     let format = request
@@ -119,10 +109,53 @@ fn validate_sql(request: &TaskRequest, task_id: &str) -> Result<SqlPlan, IpcErro
         ));
     }
 
+    let profile_id = request.profile_id.as_deref().unwrap_or("").trim();
+    let database = if profile_id.is_empty() {
+        let database_path = request.database_path.as_deref().unwrap_or("").trim();
+        if database_path.is_empty() {
+            return Err(IpcError::new(
+                "database_path_missing",
+                "Pilih file database SQLite atau profil Oracle dulu.",
+            ));
+        }
+        let database = Path::new(database_path);
+        if !database.is_absolute() {
+            return Err(IpcError::new(
+                "database_path_not_absolute",
+                "Path database harus absolut.",
+            ));
+        }
+        if !database.is_file() {
+            return Err(IpcError::new(
+                "database_not_found",
+                "File database tidak ditemukan.",
+            ));
+        }
+        serde_json::json!({ "driver": "sqlite", "path": database_path })
+    } else {
+        let store = profile_store.ok_or_else(|| {
+            IpcError::new(
+                "profile_store_unavailable",
+                "Penyimpanan profil koneksi tidak tersedia.",
+            )
+        })?;
+        let profile = store.get(profile_id).ok_or_else(|| {
+            IpcError::new("profile_not_found", "Profil koneksi tidak ditemukan.")
+        })?;
+        if profile.driver != "oracle" {
+            return Err(IpcError::new(
+                "profile_driver_invalid",
+                "Profil ini bukan profil Oracle.",
+            ));
+        }
+        let password = crate::credentials::read_password(profile_id)?;
+        profiles::worker_database(&profile, &password)
+    };
+
     let stem = task_id.strip_prefix("task-").unwrap_or(task_id);
     Ok(SqlPlan {
         sql: sql.to_string(),
-        database_path: database_path.to_string(),
+        database,
         filename: format!("hasil_{stem}.{format}"),
         format,
         output_dir: PathBuf::from(request.output_dir.trim()),
@@ -540,11 +573,12 @@ pub fn start_mock(
 /// Real SQL export through the Python worker. SQLite only in this phase.
 pub fn start_sql(
     registry: &TaskRegistry,
+    profile_store: &ProfileStore,
     request: TaskRequest,
     channel: Channel<TaskEvent>,
 ) -> Result<TaskSnapshot, IpcError> {
     let task_id = next_task_id();
-    let plan = validate_sql(&request, &task_id)?;
+    let plan = validate_sql(&request, &task_id, Some(profile_store))?;
 
     let snapshot = TaskSnapshot {
         task_id: task_id.clone(),
@@ -658,7 +692,7 @@ fn run_sql(
         "task_id": task_id,
         "action": "export_query",
         "payload": {
-            "database": { "driver": "sqlite", "path": plan.database_path },
+            "database": plan.database,
             "format": plan.format,
             "sql": plan.sql,
             "output_dir": plan.output_dir.display().to_string(),
@@ -1098,6 +1132,7 @@ mod tests {
             format: None,
             sql: None,
             database_path: None,
+            profile_id: None,
             ocr_language: None,
         }
     }
@@ -1111,6 +1146,7 @@ mod tests {
             format: Some("csv".to_string()),
             sql: Some("SELECT kode AS KODE, nama AS NAMA FROM demo ORDER BY kode".to_string()),
             database_path: Some(database.display().to_string()),
+            profile_id: None,
             ocr_language: None,
         }
     }
@@ -1141,29 +1177,64 @@ mod tests {
         let mut sql = sql_request(&root, &missing);
 
         assert_eq!(
-            validate_sql(&sql, "task-1").err().map(|error| error.code),
+            validate_sql(&sql, "task-1", None).err().map(|error| error.code),
             Some("database_not_found".to_string())
         );
 
         std::fs::write(&missing, b"bukan database").expect("file dummy dibuat");
-        assert!(validate_sql(&sql, "task-1").is_ok());
+        assert!(validate_sql(&sql, "task-1", None).is_ok());
 
         sql.sql = Some("   ".to_string());
         assert_eq!(
-            validate_sql(&sql, "task-1").err().map(|error| error.code),
+            validate_sql(&sql, "task-1", None).err().map(|error| error.code),
             Some("sql_missing".to_string())
         );
 
         sql.sql = Some("SELECT 1".to_string());
         sql.format = Some("parquet".to_string());
         assert_eq!(
-            validate_sql(&sql, "task-1").err().map(|error| error.code),
+            validate_sql(&sql, "task-1", None).err().map(|error| error.code),
             Some("format_unsupported".to_string())
         );
 
         sql.format = Some("json".to_string());
-        let plan = validate_sql(&sql, "task-123").expect("plan valid");
+        let plan = validate_sql(&sql, "task-123", None).expect("plan valid");
         assert_eq!(plan.filename, "hasil_123.json");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn oracle_profile_needs_a_stored_password() {
+        let root = test_dir("profil-sql");
+        let store = profiles::ProfileStore::load(root.join("profiles.json"))
+            .expect("penyimpanan profil dibuat");
+        let saved = profiles::save_profile(
+            &store,
+            profiles::ProfileInput {
+                id: String::new(),
+                name: "Oracle uji".to_string(),
+                driver: "oracle".to_string(),
+                host: "127.0.0.1".to_string(),
+                port: 1521,
+                connect_type: "service_name".to_string(),
+                service_name: "XE".to_string(),
+                sid: String::new(),
+                username: "demo".to_string(),
+                oracle_client_dir: String::new(),
+            },
+            None,
+        )
+        .expect("profil disimpan");
+
+        let mut sql = sql_request(&root.join("out"), &root.join("tidak-ada.sqlite"));
+        sql.database_path = None;
+        sql.profile_id = Some(saved.profile.id);
+
+        let error = validate_sql(&sql, "task-1", Some(&store))
+            .err()
+            .expect("password wajib ada");
+        assert_eq!(error.code, "password_missing");
+
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1531,9 +1602,16 @@ mod tests {
         create_sqlite(&python, &database);
 
         let registry = TaskRegistry::default();
+        let profiles = profiles::ProfileStore::load(root.join("profiles.json"))
+            .expect("penyimpanan profil dibuat");
         let (collector, channel) = Collector::new();
-        let started =
-            start_sql(&registry, sql_request(&root.join("out"), &database), channel).expect("task mulai");
+        let started = start_sql(
+            &registry,
+            &profiles,
+            sql_request(&root.join("out"), &database),
+            channel,
+        )
+        .expect("task mulai");
 
         collector.wait_for("completed");
 

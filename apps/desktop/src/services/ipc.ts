@@ -20,6 +20,42 @@ export type TaskStatus =
   | "cancelled";
 
 export type OcrLanguage = "id" | "en";
+export type OracleConnectType = "service_name" | "sid";
+
+/** Nonsecret Oracle profile. The password stays in Windows Credential Manager. */
+export interface ConnectionProfile {
+  id: string;
+  name: string;
+  driver: string;
+  host: string;
+  port: number;
+  connect_type: OracleConnectType;
+  service_name: string;
+  sid: string;
+  username: string;
+  oracle_client_dir: string;
+  has_password: boolean;
+  verified: boolean;
+  last_tested_at: number | null;
+}
+
+export interface ProfileInput {
+  id: string;
+  name: string;
+  driver: "oracle";
+  host: string;
+  port: number;
+  connect_type: OracleConnectType;
+  service_name: string;
+  sid: string;
+  username: string;
+  oracle_client_dir: string;
+}
+
+export interface ConnectionTestResult {
+  elapsed_ms: number;
+  message: string;
+}
 
 /** One Windows OCR language pack found on this machine. */
 export interface OcrPack {
@@ -40,6 +76,8 @@ export interface TaskRequest {
   sql?: string;
   /** Absolute path to a SQLite file. Only used by sql_export. */
   database_path?: string;
+  /** Saved Oracle profile. Only used by sql_export. */
+  profile_id?: string;
   /** Installed OCR pack for scanned PDFs. */
   ocr_language?: OcrLanguage;
 }
@@ -182,4 +220,27 @@ export async function cancelTask(taskId: string): Promise<void> {
 
 export async function getTask(taskId: string): Promise<TaskSnapshot> {
   return invoke<TaskSnapshot>("get_task", { taskId });
+}
+
+/** List Oracle profiles. Passwords are never returned. */
+export async function listProfiles(): Promise<ConnectionProfile[]> {
+  return invoke<ConnectionProfile[]>("list_profiles");
+}
+
+/** Save profile metadata and, when given, the password in the credential store. */
+export async function saveProfile(
+  profile: ProfileInput,
+  password: string | null,
+): Promise<ConnectionProfile> {
+  return invoke<ConnectionProfile>("save_profile", { profile, password });
+}
+
+/** Delete a profile and its stored password. */
+export async function deleteProfile(profileId: string): Promise<void> {
+  return invoke<void>("delete_profile", { profileId });
+}
+
+/** Test the saved Oracle profile. The password stays in the credential store. */
+export async function testConnection(profileId: string): Promise<ConnectionTestResult> {
+  return invoke<ConnectionTestResult>("test_connection", { profileId });
 }
