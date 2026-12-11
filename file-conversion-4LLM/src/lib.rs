@@ -1,9 +1,9 @@
 //! File Conversion 4LLM.
 //!
 //! Converts UTF-8 or UTF-16 text files (`.txt`, `.md`, `.markdown`, `.csv`,
-//! `.json`, `.xml`, `.html`, `.htm`), `.pdf` files, `.docx` documents,
-//! `.pptx` presentations, `.xlsx` and `.xls` workbooks, `.rtf` documents,
-//! and `.odt` text documents into a deterministic package:
+//! `.json`, `.xml`, `.html`, `.htm`), `.pdf` files, `.doc` and `.docx`
+//! documents, `.pptx` presentations, `.xlsx` and `.xls` workbooks, `.rtf`
+//! documents, and `.odt` text documents into a deterministic package:
 //!
 //! ```text
 //! <output>/<source-stem>__<task-id>/

@@ -3,6 +3,7 @@ use crate::error::ConvertError;
 use crate::manifest::{Artifact, Warning};
 
 pub(crate) mod csv;
+pub(crate) mod doc;
 pub(crate) mod docx;
 pub(crate) mod html;
 pub(crate) mod json;
@@ -41,6 +42,7 @@ pub(crate) fn convert(
         Format::Html => html::convert(source_stem, text),
         Format::Xlsx
         | Format::Xls
+        | Format::Doc
         | Format::Docx
         | Format::Pptx
         | Format::Pdf

@@ -10,7 +10,7 @@ pub enum ConvertError {
     SourceNotFile { path: String },
 
     #[error(
-        "unsupported file type '.{extension}': supported types are .txt, .md, .markdown, .csv, .json, .xml, .html, .htm, .pdf, .docx, .pptx, .xlsx, .xls, .rtf, and .odt"
+        "unsupported file type '.{extension}': supported types are .txt, .md, .markdown, .csv, .json, .xml, .html, .htm, .pdf, .doc, .docx, .pptx, .xlsx, .xls, .rtf, and .odt"
     )]
     UnsupportedFormat { extension: String },
 
@@ -40,6 +40,12 @@ pub enum ConvertError {
 
     #[error("DOCX could not be read: {message}")]
     InvalidDocx { message: String },
+
+    #[error("DOC could not be read: {message}")]
+    InvalidDoc { message: String },
+
+    #[error("legacy DOC engine is not available: {message}")]
+    DocEngineMissing { message: String },
 
     #[error("PPTX could not be read: {message}")]
     InvalidPptx { message: String },
@@ -101,6 +107,8 @@ impl ConvertError {
             Self::InvalidXlsx { .. } => "invalid_xlsx",
             Self::InvalidXls { .. } => "invalid_xls",
             Self::InvalidDocx { .. } => "invalid_docx",
+            Self::InvalidDoc { .. } => "invalid_doc",
+            Self::DocEngineMissing { .. } => "doc_engine_missing",
             Self::InvalidPptx { .. } => "invalid_pptx",
             Self::InvalidPdf { .. } => "invalid_pdf",
             Self::PdfEngineMissing { .. } => "pdf_engine_missing",

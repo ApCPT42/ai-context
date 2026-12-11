@@ -209,7 +209,7 @@ fn rejects_binary_content_even_with_text_extension() {
 fn rejects_unsupported_format_and_missing_source() {
     let root = TempRoot::new("errors");
     let output = root.output();
-    let source = root.file("data.doc", b"legacy binary document");
+    let source = root.file("data.pages", b"unsupported document");
     let error = convert(&ConvertRequest::new(
         source.as_path(),
         output.as_path(),

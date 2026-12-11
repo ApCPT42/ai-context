@@ -102,6 +102,7 @@ pub fn convert(request: &ConvertRequest) -> Result<ConversionOutcome, ConvertErr
     let converted = match detection.format {
         Format::Xlsx => converters::xlsx::convert(&source_stem, &bytes)?,
         Format::Xls => converters::xls::convert(&source_stem, &bytes)?,
+        Format::Doc => converters::doc::convert(&request.source)?,
         Format::Docx => converters::docx::convert(&bytes)?,
         Format::Pptx => converters::pptx::convert(&bytes)?,
         Format::Pdf => converters::pdf::convert(&bytes)?,
