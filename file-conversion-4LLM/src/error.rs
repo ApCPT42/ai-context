@@ -9,7 +9,9 @@ pub enum ConvertError {
     #[error("source path is not a file: {path}")]
     SourceNotFile { path: String },
 
-    #[error("unsupported file type '.{extension}': stage 1 supports .txt, .md, and .markdown")]
+    #[error(
+        "unsupported file type '.{extension}': supported types are .txt, .md, .markdown, .csv, .json, and .xml"
+    )]
     UnsupportedFormat { extension: String },
 
     #[error("input looks like {kind}, not text: {path}")]
@@ -60,6 +62,29 @@ pub enum ConvertError {
 }
 
 impl ConvertError {
+    /// Stable code for the IPC layer. It does not change when a message does.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::SourceNotFound { .. } => "source_not_found",
+            Self::SourceNotFile { .. } => "source_not_file",
+            Self::UnsupportedFormat { .. } => "unsupported_format",
+            Self::BinaryInput { .. } => "binary_input",
+            Self::TextEncoding { .. } => "text_encoding",
+            Self::InvalidCsv { .. } => "invalid_csv",
+            Self::InvalidJson { .. } => "invalid_json",
+            Self::InvalidXml { .. } => "invalid_xml",
+            Self::UnsafeXml { .. } => "unsafe_xml",
+            Self::InputTooLarge { .. } => "input_too_large",
+            Self::OutputNotDir { .. } => "output_not_dir",
+            Self::OutputExists { .. } => "output_exists",
+            Self::OutputBusy => "output_busy",
+            Self::InvalidTaskId => "invalid_task_id",
+            Self::SourceChanged { .. } => "source_changed",
+            Self::Manifest { .. } => "manifest_error",
+            Self::Io { .. } => "io_error",
+        }
+    }
+
     pub(crate) fn io(path: &Path, source: std::io::Error) -> Self {
         Self::Io {
             path: path.display().to_string(),

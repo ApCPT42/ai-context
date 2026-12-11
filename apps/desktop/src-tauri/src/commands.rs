@@ -13,7 +13,7 @@ pub fn start_task(
 ) -> Result<TaskSnapshot, IpcError> {
     match request.kind {
         TaskKind::SqlExport => tasks::start_sql(&state, request, channel),
-        TaskKind::Conversion => tasks::start_mock(&state, request, channel),
+        TaskKind::Conversion => tasks::start_conversion(&state, request, channel),
     }
 }
 

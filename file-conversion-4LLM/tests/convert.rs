@@ -210,14 +210,18 @@ fn rejects_unsupported_format_and_missing_source() {
     let root = TempRoot::new("errors");
     let output = root.output();
     let source = root.file("data.pdf", b"%PDF-1.7\n");
-    assert!(matches!(
-        convert(&ConvertRequest::new(
-            source.as_path(),
-            output.as_path(),
-            "task-pdf"
-        )),
-        Err(ConvertError::UnsupportedFormat { .. })
-    ));
+    let error = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pdf",
+    ))
+    .unwrap_err();
+    assert!(matches!(&error, ConvertError::UnsupportedFormat { .. }));
+    let message = error.to_string();
+    assert!(message.contains(".csv"), "{message}");
+    assert!(message.contains(".json"), "{message}");
+    assert!(message.contains(".xml"), "{message}");
+    assert!(!message.contains("stage 1"), "{message}");
 
     assert!(matches!(
         convert(&ConvertRequest::new(

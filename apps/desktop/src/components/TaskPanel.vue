@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { describeIpcError, pickDirectory, type TaskKind } from "../services/ipc";
+import { describeIpcError, pickDirectory, pickFiles } from "../services/ipc";
 import { useTask } from "../composables/useTask";
 
-const props = defineProps<{ kind: TaskKind; startLabel: string }>();
+const SUPPORTED_EXTENSIONS = ["txt", "md", "markdown", "csv", "json", "xml"];
 
 const outputDir = ref("");
+const sources = ref<string[]>([]);
 const {
   taskId,
   status,
@@ -20,7 +21,15 @@ const {
   barWidth,
   start,
   cancel,
-} = useTask(props.kind);
+} = useTask("conversion");
+
+const ready = computed(
+  () => !busy.value && outputDir.value.trim() !== "" && sources.value.length > 0,
+);
+
+const partialCount = computed(
+  () => artifacts.value.filter((item) => item.kind === "package_partial").length,
+);
 
 const statusText = computed(() => {
   switch (status.value) {
@@ -29,7 +38,7 @@ const statusText = computed(() => {
     case "cancelling":
       return "Membatalkan";
     case "succeeded":
-      return "Selesai (task palsu)";
+      return partialCount.value > 0 ? "Selesai dengan peringatan" : "Selesai";
     case "cancelled":
       return "Dibatalkan";
     case "failed":
@@ -40,6 +49,17 @@ const statusText = computed(() => {
       return "Belum mulai";
   }
 });
+
+const succeededText = computed(() =>
+  partialCount.value === 0
+    ? "Selesai. Semua paket sudah ditulis ke folder output."
+    : `Selesai dengan peringatan. ${partialCount.value} paket berstatus partial. Periksa README.md di paket itu.`,
+);
+
+function baseName(path: string): string {
+  const parts = path.split(/[\\/]/);
+  return parts[parts.length - 1] || path;
+}
 
 async function chooseFolder() {
   errorText.value = "";
@@ -53,18 +73,69 @@ async function chooseFolder() {
   }
 }
 
+async function addFiles() {
+  errorText.value = "";
+  try {
+    const selected = await pickFiles("Pilih file untuk dikonversi", SUPPORTED_EXTENSIONS);
+    for (const path of selected) {
+      if (!sources.value.includes(path)) {
+        sources.value.push(path);
+      }
+    }
+  } catch (error) {
+    errorText.value = describeIpcError(error);
+  }
+}
+
+function removeSource(path: string) {
+  sources.value = sources.value.filter((item) => item !== path);
+}
+
 async function run() {
-  await start({ output_dir: outputDir.value.trim(), label: props.kind });
+  await start({
+    output_dir: outputDir.value.trim(),
+    sources: [...sources.value],
+    label: "conversion",
+  });
 }
 </script>
 
 <template>
   <div class="panel">
-    <h2>Uji task (task palsu)</h2>
+    <h2>Konversi file</h2>
     <p class="panel-note">
-      Panel ini menguji IPC dan siklus start/cancel. Belum ada konversi nyata, dan tidak ada file
-      yang ditulis. Folder boleh di mana saja, di drive mana pun.
+      Pilih file TXT, Markdown, CSV, JSON, atau XML. Setiap file menjadi satu paket di folder
+      output. File sumber tidak diubah, dan paket lama tidak ditimpa.
     </p>
+
+    <div class="field">
+      <button
+        type="button"
+        class="button"
+        :disabled="busy"
+        @click="addFiles"
+      >
+        Tambah file
+      </button>
+      <span class="field-label">{{ sources.length }} file dipilih</span>
+    </div>
+
+    <ul v-if="sources.length" class="file-list">
+      <li v-for="path in sources" :key="path">
+        <span class="file-name">{{ baseName(path) }}</span>
+        <span class="file-path">{{ path }}</span>
+        <button
+          type="button"
+          class="button button-small"
+          :disabled="busy"
+          :aria-label="`Hapus ${baseName(path)}`"
+          @click="removeSource(path)"
+        >
+          Hapus
+        </button>
+      </li>
+    </ul>
+    <p v-else class="panel-note">Belum ada file yang dipilih.</p>
 
     <div class="field">
       <input
@@ -84,10 +155,10 @@ async function run() {
       <button
         type="button"
         class="button button-primary"
-        :disabled="busy || outputDir.trim() === ''"
+        :disabled="!ready"
         @click="run"
       >
-        {{ startLabel }}
+        Mulai konversi
       </button>
       <button type="button" class="button" :disabled="!busy" @click="cancel">Batal</button>
     </div>
@@ -105,18 +176,27 @@ async function run() {
     </div>
 
     <p class="meta">
-      <span>Baris: {{ rows }}<template v-if="totalRows !== null"> / {{ totalRows }}</template></span>
+      <span>
+        File: {{ rows }}<template v-if="totalRows !== null"> / {{ totalRows }}</template>
+      </span>
       <span>Waktu: {{ elapsedMs }} ms</span>
       <span>Task ID: {{ taskId ?? "-" }}</span>
     </p>
 
-    <p v-if="status === 'succeeded'" class="status-line">
-      Task palsu selesai. Tidak ada file yang ditulis.
+    <p
+      v-if="status === 'succeeded'"
+      class="status-line"
+      :class="{ 'warning-text': partialCount > 0 }"
+    >
+      {{ succeededText }}
     </p>
     <p v-if="errorText" class="error-text">{{ errorText }}</p>
 
     <ul v-if="artifacts.length" class="artifacts">
-      <li v-for="item in artifacts" :key="item.path">{{ item.kind }}: {{ item.path }}</li>
+      <li v-for="item in artifacts" :key="item.path">
+        {{ item.kind === "package_partial" ? "Paket partial" : "Paket" }}:
+        <code>{{ item.path }}</code>
+      </li>
     </ul>
   </div>
 </template>

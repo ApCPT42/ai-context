@@ -105,6 +105,23 @@ export async function pickFile(
   return typeof selected === "string" ? selected : null;
 }
 
+/** Open the native file picker for several files. Any file can be chosen. */
+export async function pickFiles(
+  title: string,
+  extensions: string[],
+): Promise<string[]> {
+  const selected = await open({
+    directory: false,
+    multiple: true,
+    title,
+    filters: [{ name: "File teks", extensions }],
+  });
+  if (Array.isArray(selected)) {
+    return selected;
+  }
+  return typeof selected === "string" ? [selected] : [];
+}
+
 export async function startTask(
   request: TaskRequest,
   onEvent: (event: TaskEvent) => void,

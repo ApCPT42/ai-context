@@ -1,8 +1,8 @@
 //! In-memory task registry plus the two runners.
 //!
-//! `start_mock` still proves the conversion lifecycle until the Rust engine
-//! lands. `start_sql` runs the real Python worker: typed JSON request on
-//! stdin, JSONL events on stdout, cancellation on stdin with a kill fallback.
+//! `start_conversion` runs the Rust conversion engine, one file at a time.
+//! `start_sql` runs the real Python worker: typed JSON request on stdin,
+//! JSONL events on stdout, cancellation on stdin with a kill fallback.
 
 use std::{
     collections::HashMap,
@@ -11,9 +11,10 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
+use file_conversion_4llm::{ConvertRequest, Mode, Status as PackageStatus, convert};
 use tauri::ipc::Channel;
 
 use crate::sql_worker::{self, WorkerControl};
@@ -21,8 +22,14 @@ use crate::types::{
     ArtifactRef, IpcError, TaskEvent, TaskKind, TaskPhase, TaskRequest, TaskSnapshot, TaskStatus,
 };
 
+#[cfg(test)]
+use std::time::Duration;
+
+#[cfg(test)]
 const TICK: Duration = Duration::from_millis(250);
+#[cfg(test)]
 const TICKS: u32 = 12;
+#[cfg(test)]
 const MOCK_TOTAL_ROWS: u64 = 3000;
 const FORMATS: [&str; 3] = ["csv", "xlsx", "json"];
 
@@ -119,7 +126,257 @@ fn validate_sql(request: &TaskRequest, task_id: &str) -> Result<SqlPlan, IpcErro
     })
 }
 
-/// Mock conversion task. It writes no file; the real Rust engine replaces it.
+struct ConversionPlan {
+    sources: Vec<PathBuf>,
+    output_dir: PathBuf,
+}
+
+/// Only usability checks live here: every file must exist and the output
+/// folder must already be a folder. No folder allowlist is applied.
+fn validate_conversion(request: &TaskRequest) -> Result<ConversionPlan, IpcError> {
+    validate(request)?;
+
+    let output_dir = PathBuf::from(request.output_dir.trim());
+    if !output_dir.is_dir() {
+        return Err(IpcError::new(
+            "output_dir_not_found",
+            "Folder output tidak ditemukan. Pilih folder yang sudah ada.",
+        ));
+    }
+
+    let mut sources = Vec::new();
+    for source in &request.sources {
+        let trimmed = source.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let path = PathBuf::from(trimmed);
+        if !path.is_absolute() {
+            return Err(IpcError::new(
+                "source_not_absolute",
+                "Path file sumber harus absolut.",
+            ));
+        }
+        if !path.is_file() {
+            return Err(IpcError::new(
+                "source_not_found",
+                format!("File sumber tidak ditemukan: {}", path.display()),
+            ));
+        }
+        sources.push(path);
+    }
+
+    if sources.is_empty() {
+        return Err(IpcError::new(
+            "sources_missing",
+            "Pilih minimal satu file untuk dikonversi.",
+        ));
+    }
+
+    Ok(ConversionPlan {
+        sources,
+        output_dir,
+    })
+}
+
+/// Real conversion through the Rust engine. Files run one at a time, and a
+/// cancel stops the queue after the file that is already running.
+pub fn start_conversion(
+    registry: &TaskRegistry,
+    request: TaskRequest,
+    channel: Channel<TaskEvent>,
+) -> Result<TaskSnapshot, IpcError> {
+    let task_id = next_task_id();
+    let plan = validate_conversion(&request)?;
+    let total = plan.sources.len() as u64;
+
+    let snapshot = TaskSnapshot {
+        task_id: task_id.clone(),
+        kind: TaskKind::Conversion,
+        status: TaskStatus::Queued,
+        phase: TaskPhase::Queued,
+        output_dir: request.output_dir.clone(),
+        rows: 0,
+        total_rows: Some(total),
+        percent: None,
+        elapsed_ms: 0,
+        message: None,
+        artifacts: Vec::new(),
+    };
+
+    let handle = TaskHandle {
+        cancel: Arc::new(AtomicBool::new(false)),
+        state: Arc::new(Mutex::new(snapshot.clone())),
+        control: Arc::new(Mutex::new(None)),
+    };
+
+    registry.with_tasks(|tasks| tasks.insert(task_id.clone(), handle.clone()));
+
+    let owned_id = task_id.clone();
+    std::thread::spawn(move || {
+        run_conversion(owned_id, plan, channel, handle.cancel, handle.state);
+    });
+
+    Ok(snapshot)
+}
+
+fn run_conversion(
+    task_id: String,
+    plan: ConversionPlan,
+    channel: Channel<TaskEvent>,
+    cancel: Arc<AtomicBool>,
+    state: Arc<Mutex<TaskSnapshot>>,
+) {
+    let started = Instant::now();
+    let total = plan.sources.len() as u64;
+    let mut seq: u64 = 0;
+
+    seq += 1;
+    send(
+        &channel,
+        TaskEvent::Started {
+            task_id: task_id.clone(),
+            seq,
+            kind: TaskKind::Conversion,
+            phase: TaskPhase::Execute,
+        },
+    );
+    update(&state, |snapshot| {
+        snapshot.status = TaskStatus::Running;
+        snapshot.phase = TaskPhase::Execute;
+        snapshot.total_rows = Some(total);
+    });
+
+    let mut artifacts: Vec<ArtifactRef> = Vec::new();
+    let mut partial_packages = 0u64;
+
+    for (index, source) in plan.sources.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            finish_conversion_cancelled(&task_id, &channel, &state, started, seq);
+            return;
+        }
+
+        let request =
+            ConvertRequest::new(source, &plan.output_dir, task_id.clone()).with_mode(Mode::Smart);
+
+        match convert(&request) {
+            Ok(outcome) => {
+                let kind = if outcome.manifest.status == PackageStatus::Partial {
+                    partial_packages += 1;
+                    "package_partial"
+                } else {
+                    "package"
+                };
+                artifacts.push(ArtifactRef {
+                    kind: kind.to_string(),
+                    path: outcome.package_dir.display().to_string(),
+                });
+            }
+            Err(error) => {
+                seq += 1;
+                finish_failed(
+                    &task_id,
+                    &channel,
+                    &state,
+                    seq,
+                    error.code(),
+                    &format!("{}: {error}", file_label(source)),
+                );
+                return;
+            }
+        }
+
+        let done = (index + 1) as u64;
+        let percent = (done * 100 / total) as u8;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        seq += 1;
+        send(
+            &channel,
+            TaskEvent::Progress {
+                task_id: task_id.clone(),
+                seq,
+                phase: TaskPhase::Execute,
+                rows: Some(done),
+                total_rows: Some(total),
+                percent: Some(percent),
+                elapsed_ms,
+            },
+        );
+        update(&state, |snapshot| {
+            snapshot.phase = TaskPhase::Execute;
+            snapshot.rows = done;
+            snapshot.percent = Some(percent);
+            snapshot.elapsed_ms = elapsed_ms;
+        });
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        finish_conversion_cancelled(&task_id, &channel, &state, started, seq);
+        return;
+    }
+
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let message = if partial_packages == 0 {
+        format!("Konversi selesai. {total} paket sudah ditulis.")
+    } else {
+        format!("Konversi selesai. {total} paket ditulis, {partial_packages} berstatus partial.")
+    };
+
+    seq += 1;
+    send(
+        &channel,
+        TaskEvent::Completed {
+            task_id: task_id.clone(),
+            seq,
+            elapsed_ms,
+            artifacts: artifacts.clone(),
+        },
+    );
+    update(&state, |snapshot| {
+        snapshot.status = TaskStatus::Succeeded;
+        snapshot.phase = TaskPhase::Publish;
+        snapshot.rows = total;
+        snapshot.percent = Some(100);
+        snapshot.elapsed_ms = elapsed_ms;
+        snapshot.artifacts = artifacts;
+        snapshot.message = Some(message);
+    });
+}
+
+fn file_label(path: &Path) -> String {
+    path.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn finish_conversion_cancelled(
+    task_id: &str,
+    channel: &Channel<TaskEvent>,
+    state: &Mutex<TaskSnapshot>,
+    started: Instant,
+    mut seq: u64,
+) {
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    seq += 1;
+
+    send(
+        channel,
+        TaskEvent::Cancelled {
+            task_id: task_id.to_string(),
+            seq,
+            elapsed_ms,
+        },
+    );
+    update(state, |snapshot| {
+        snapshot.status = TaskStatus::Cancelled;
+        snapshot.elapsed_ms = elapsed_ms;
+        snapshot.message =
+            Some("Konversi dibatalkan. Paket yang sudah selesai tetap ada.".to_string());
+    });
+}
+
+/// Mock conversion task for tests only. It writes no file.
+#[cfg(test)]
 pub fn start_mock(
     registry: &TaskRegistry,
     request: TaskRequest,
@@ -532,6 +789,7 @@ impl TaskRegistry {
     }
 }
 
+#[cfg(test)]
 fn run_mock(
     task_id: String,
     request: TaskRequest,
@@ -622,6 +880,7 @@ fn run_mock(
     });
 }
 
+#[cfg(test)]
 fn finish_cancelled(
     task_id: &str,
     channel: &Channel<TaskEvent>,
@@ -647,6 +906,7 @@ fn finish_cancelled(
     });
 }
 
+#[cfg(test)]
 fn mock_artifacts(request: &TaskRequest) -> Vec<ArtifactRef> {
     let root = Path::new(&request.output_dir);
     let label = if request.label.trim().is_empty() {
@@ -869,6 +1129,105 @@ mod tests {
             snapshot(&registry, "tidak-ada").err().map(|error| error.code),
             Some("task_not_found".to_string())
         );
+    }
+
+    #[test]
+    fn conversion_needs_files_and_a_real_output_folder() {
+        let root = test_dir("validasi-konversi");
+        let output = root.join("out");
+        std::fs::create_dir(&output).expect("folder output dibuat");
+        let source = root.join("catatan.txt");
+        std::fs::write(&source, b"halo\n").expect("file sumber dibuat");
+
+        let mut conversion = request(&output.display().to_string());
+        conversion.sources = vec![source.display().to_string()];
+        assert!(validate_conversion(&conversion).is_ok());
+
+        conversion.sources.clear();
+        assert_eq!(
+            validate_conversion(&conversion).err().map(|error| error.code),
+            Some("sources_missing".to_string())
+        );
+
+        conversion.sources = vec![root.join("hilang.txt").display().to_string()];
+        assert_eq!(
+            validate_conversion(&conversion).err().map(|error| error.code),
+            Some("source_not_found".to_string())
+        );
+
+        conversion.sources = vec![source.display().to_string()];
+        conversion.output_dir = root.join("tidak-ada").display().to_string();
+        assert_eq!(
+            validate_conversion(&conversion).err().map(|error| error.code),
+            Some("output_dir_not_found".to_string())
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn conversion_task_writes_a_package() {
+        let root = test_dir("konversi");
+        let output = root.join("out");
+        std::fs::create_dir(&output).expect("folder output dibuat");
+        let source = root.join("laporan 2026.csv");
+        std::fs::write(&source, b"kode,nama\n001,Budi\n").expect("file sumber dibuat");
+
+        let registry = TaskRegistry::default();
+        let (collector, channel) = Collector::new();
+        let mut conversion = request(&output.display().to_string());
+        conversion.sources = vec![source.display().to_string()];
+
+        let started = start_conversion(&registry, conversion, channel).expect("task mulai");
+        collector.wait_for("completed");
+
+        let finished = snapshot(&registry, &started.task_id).expect("snapshot ada");
+        assert_eq!(finished.status, TaskStatus::Succeeded);
+        assert_eq!(finished.rows, 1);
+        assert_eq!(finished.total_rows, Some(1));
+        assert_eq!(finished.percent, Some(100));
+        assert_eq!(finished.artifacts.len(), 1);
+        assert_eq!(finished.artifacts[0].kind, "package");
+
+        let package = PathBuf::from(&finished.artifacts[0].path);
+        assert!(package.join("manifest.json").is_file());
+        assert!(package.join("tables/laporan 2026.csv").is_file());
+
+        let readme = std::fs::read_to_string(package.join("README.md")).expect("README ada");
+        assert!(readme.contains("tables/laporan%202026.csv"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn conversion_marks_packages_with_warnings() {
+        let root = test_dir("konversi-partial");
+        let output = root.join("out");
+        std::fs::create_dir(&output).expect("folder output dibuat");
+        let source = root.join("ragged.csv");
+        std::fs::write(&source, b"a,b\n1\n").expect("file sumber dibuat");
+
+        let registry = TaskRegistry::default();
+        let (collector, channel) = Collector::new();
+        let mut conversion = request(&output.display().to_string());
+        conversion.sources = vec![source.display().to_string()];
+
+        let started = start_conversion(&registry, conversion, channel).expect("task mulai");
+        collector.wait_for("completed");
+
+        let finished = snapshot(&registry, &started.task_id).expect("snapshot ada");
+        assert_eq!(finished.status, TaskStatus::Succeeded);
+        assert_eq!(finished.artifacts.len(), 1);
+        assert_eq!(finished.artifacts[0].kind, "package_partial");
+        assert!(
+            finished
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("partial")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn create_sqlite(python: &Path, database: &Path) {

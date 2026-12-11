@@ -10,16 +10,19 @@ import TaskPanel from "../components/TaskPanel.vue";
     </header>
 
     <p class="notice">
-      Mesin konversi belum terhubung. Panel uji di bawah memakai task palsu untuk membuktikan IPC
-      dan siklus start/cancel.
+      Tahap ini mengonversi TXT, Markdown, CSV, JSON, dan XML. Konversi berjalan lokal, dan file
+      sumber tidak diubah. Folder output boleh di mana saja, di drive mana pun.
     </p>
 
+    <TaskPanel />
+
     <div class="panel">
-      <h2>Format yang direncanakan</h2>
+      <h2>Format yang didukung sekarang</h2>
       <ul>
-        <li>PDF, DOCX, PPTX, dan HTML menjadi Markdown</li>
-        <li>XLSX dan XLS: CSV per sheet, formula, chart, gambar, metadata</li>
-        <li>XML, RTF, dan ODT dengan status jujur bila ada bagian yang tidak terbaca</li>
+        <li>TXT dan Markdown menjadi <code>content.md</code></li>
+        <li>CSV menjadi tabel bersih di <code>tables/</code></li>
+        <li>JSON menjadi <code>metadata/data.json</code>, plus tabel bila isinya array objek datar</li>
+        <li>XML menjadi <code>metadata/source.xml</code>, pohon elemen, dan tabel bila barisnya berulang</li>
       </ul>
     </div>
 
@@ -31,7 +34,5 @@ import TaskPanel from "../components/TaskPanel.vue";
         <li>File sumber tidak diubah, dan file output tidak menimpa file lama</li>
       </ul>
     </div>
-
-    <TaskPanel kind="conversion" start-label="Mulai task palsu konversi" />
   </section>
 </template>

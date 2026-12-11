@@ -3,7 +3,7 @@ name = "file-conversion-4llm"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Local file conversion for LLM context (stage 1: TXT and Markdown)"
+description = "Local file conversion for LLM context (TXT, Markdown, CSV, JSON, XML)"
 publish = false
 
 [dependencies]
