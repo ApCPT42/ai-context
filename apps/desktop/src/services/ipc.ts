@@ -2,6 +2,7 @@
 // `src-tauri/src/types.rs`; field names stay snake_case like the Rust structs.
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 
 export type TaskKind = "conversion" | "sql_export";
 export type TaskPhase =
@@ -19,6 +20,13 @@ export type TaskStatus =
   | "cancelled";
 
 export type OcrLanguage = "id" | "en";
+
+/** One Windows OCR language pack found on this machine. */
+export interface OcrPack {
+  language: OcrLanguage;
+  /** Installed Windows language tag, such as `en-US`. */
+  tag: string;
+}
 
 export interface TaskRequest {
   kind: TaskKind;
@@ -147,6 +155,16 @@ export async function pickFiles(
 /** Check whether the local LibreOffice engine for legacy DOC files is present. */
 export async function docEngineAvailable(): Promise<boolean> {
   return invoke<boolean>("doc_engine_available");
+}
+
+/** List the Windows OCR language packs installed on this machine. */
+export async function installedOcrPacks(): Promise<OcrPack[]> {
+  return invoke<OcrPack[]>("installed_ocr_packs");
+}
+
+/** Show one result file or folder in File Explorer. */
+export async function revealResult(path: string): Promise<void> {
+  return revealItemInDir(path);
 }
 
 export async function startTask(

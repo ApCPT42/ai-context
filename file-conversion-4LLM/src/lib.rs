@@ -39,12 +39,27 @@ pub use detector::{Detection, Format, detect_file};
 pub use dispatcher::{ConversionOutcome, ConvertRequest, MAX_INPUT_BYTES, convert};
 pub use error::ConvertError;
 pub use manifest::{
-    Artifact, EngineInfo, Manifest, Mode, OcrLanguage, SourceInfo, Status, Warning, sha256_hex,
+    Artifact, EngineInfo, Manifest, Mode, OcrLanguage, OcrPack, SourceInfo, Status, Warning,
+    sha256_hex,
 };
 
 /// True when a local LibreOffice install can convert legacy `.doc` files.
 pub fn doc_engine_available() -> bool {
     converters::doc::engine_available()
+}
+
+/// Windows OCR language packs found on this machine.
+pub fn installed_ocr_packs() -> Vec<OcrPack> {
+    ocr::installed_packs()
+}
+
+/// First installed OCR language, or the built-in default when none is present.
+pub fn default_ocr_language() -> OcrLanguage {
+    installed_ocr_packs()
+        .into_iter()
+        .next()
+        .map(|pack| pack.language)
+        .unwrap_or_default()
 }
 
 /// True when an installed Windows OCR pack matches the chosen language.

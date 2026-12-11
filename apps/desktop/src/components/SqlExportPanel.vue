@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { describeIpcError, pickDirectory, pickFile } from "../services/ipc";
+import {
+  describeIpcError,
+  pickDirectory,
+  pickFile,
+  revealResult,
+} from "../services/ipc";
 import { useTask } from "../composables/useTask";
 
 const databasePath = ref("");
@@ -81,6 +86,15 @@ async function run() {
     sql: sql.value,
     format: format.value,
   });
+}
+
+async function reveal(path: string) {
+  errorText.value = "";
+  try {
+    await revealResult(path);
+  } catch (error) {
+    errorText.value = describeIpcError(error);
+  }
 }
 </script>
 
@@ -174,7 +188,16 @@ async function run() {
     <p v-if="errorText" class="error-text">{{ errorText }}</p>
 
     <ul v-if="artifacts.length" class="artifacts">
-      <li v-for="item in artifacts" :key="item.path">File hasil: {{ item.path }}</li>
+      <li v-for="item in artifacts" :key="item.path" class="artifact-row">
+        <span class="artifact-path">File hasil: {{ item.path }}</span>
+        <button
+          type="button"
+          class="button button-small"
+          @click="reveal(item.path)"
+        >
+          Tampilkan di Explorer
+        </button>
+      </li>
     </ul>
   </div>
 </template>

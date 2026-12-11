@@ -33,6 +33,9 @@ pub enum OcrLanguage {
 }
 
 impl OcrLanguage {
+    /// Both languages that the app can use.
+    pub const ALL: [Self; 2] = [Self::Id, Self::En];
+
     /// English name used in package warnings.
     pub fn label(self) -> &'static str {
         match self {
@@ -60,7 +63,14 @@ impl OcrLanguage {
             ],
         }
     }
+}
 
+/// One Windows OCR language pack found on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OcrPack {
+    pub language: OcrLanguage,
+    /// Installed Windows language tag, such as `en-US`.
+    pub tag: String,
 }
 
 /// Final state of one package.
@@ -167,5 +177,6 @@ mod tests {
         assert_eq!(OcrLanguage::from_code("en-GB"), Some(OcrLanguage::En));
         assert_eq!(OcrLanguage::from_code("fr-FR"), None);
         assert_eq!(OcrLanguage::default(), OcrLanguage::Id);
+        assert_eq!(OcrLanguage::ALL, [OcrLanguage::Id, OcrLanguage::En]);
     }
 }

@@ -174,8 +174,8 @@ fn validate_conversion(request: &TaskRequest) -> Result<ConversionPlan, IpcError
     }
 
     let ocr_language = match request.ocr_language.as_deref() {
-        None => OcrLanguage::default(),
-        Some(value) if value.trim().is_empty() => OcrLanguage::default(),
+        None => file_conversion_4llm::default_ocr_language(),
+        Some(value) if value.trim().is_empty() => file_conversion_4llm::default_ocr_language(),
         Some(value) => OcrLanguage::from_code(value).ok_or_else(|| {
             IpcError::new(
                 "ocr_language_unsupported",
@@ -1319,6 +1319,14 @@ mod tests {
                 .expect("Indonesian accepted")
                 .ocr_language,
             OcrLanguage::Id
+        );
+
+        conversion.ocr_language = None;
+        assert_eq!(
+            validate_conversion(&conversion)
+                .expect("default accepted")
+                .ocr_language,
+            file_conversion_4llm::default_ocr_language()
         );
 
         conversion.ocr_language = Some("fr".to_string());

@@ -313,6 +313,19 @@ code {
   color: #3c4854;
 }
 
+.artifact-row {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  margin: 4px 0;
+}
+
+.artifact-path {
+  flex: 1;
+  min-width: 0;
+  word-break: break-all;
+}
+
 .file-list {
   margin: 10px 0 0;
   padding: 0;
@@ -397,6 +410,11 @@ code {
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+}
+
+.result-action {
+  flex: 0 0 auto;
+  margin-left: auto;
 }
 
 .result-error {

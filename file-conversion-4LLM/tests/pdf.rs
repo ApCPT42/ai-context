@@ -202,6 +202,17 @@ fn converts_pdf_text_and_warns_for_a_page_without_text() {
 }
 
 #[test]
+fn installed_ocr_packs_have_supported_tags() {
+    for pack in file_conversion_4llm::installed_ocr_packs() {
+        assert!(
+            pack.language.tags().contains(&pack.tag.as_str()),
+            "unexpected OCR tag: {}",
+            pack.tag
+        );
+    }
+}
+
+#[test]
 fn scanned_pdf_uses_the_chosen_english_ocr_pack() {
     if !file_conversion_4llm::ocr_engine_available(OcrLanguage::En) {
         eprintln!("skipping OCR test: no English Windows OCR language pack is installed");

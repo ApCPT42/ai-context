@@ -11,6 +11,11 @@ pub fn doc_engine_available() -> bool {
 }
 
 #[tauri::command]
+pub fn installed_ocr_packs() -> Vec<file_conversion_4llm::OcrPack> {
+    file_conversion_4llm::installed_ocr_packs()
+}
+
+#[tauri::command]
 pub fn start_task(
     state: State<'_, TaskRegistry>,
     request: TaskRequest,

@@ -1,11 +1,15 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import {
   describeIpcError,
+  installedOcrPacks,
   pickDirectory,
   pickFiles,
+  revealResult,
+  type FileOutcome,
   type FileStatus,
   type OcrLanguage,
+  type OcrPack,
 } from "../services/ipc";
 import { useTask } from "../composables/useTask";
 
@@ -29,9 +33,17 @@ const SUPPORTED_EXTENSIONS = [
   "odt",
 ];
 
+const OCR_LANGUAGES: ReadonlyArray<{ value: OcrLanguage; label: string }> = [
+  { value: "id", label: "Indonesia" },
+  { value: "en", label: "English" },
+];
+
 const outputDir = ref("");
 const sources = ref<string[]>([]);
-const ocrLanguage = ref<OcrLanguage>("id");
+const ocrLanguage = ref<OcrLanguage | "">("");
+const ocrPacks = ref<OcrPack[]>([]);
+const ocrPacksLoading = ref(true);
+const ocrPacksError = ref("");
 const {
   taskId,
   status,
@@ -48,8 +60,39 @@ const {
   cancel,
 } = useTask("conversion");
 
+const hasPdfSources = computed(() =>
+  sources.value.some((path) => path.toLowerCase().endsWith(".pdf")),
+);
+
+const ocrOptions = computed(() =>
+  OCR_LANGUAGES.map((option) => {
+    const tags = ocrPacks.value
+      .filter((pack) => pack.language === option.value)
+      .map((pack) => pack.tag);
+    return { ...option, tags, installed: tags.length > 0 };
+  }),
+);
+
+const installedOcrSummary = computed(() =>
+  ocrOptions.value
+    .filter((option) => option.installed)
+    .map((option) => `${option.label} (${option.tags.join(", ")})`)
+    .join(", "),
+);
+
+const ocrBlocked = computed(
+  () => hasPdfSources.value && !ocrPacksLoading.value && ocrLanguage.value === "",
+);
+
 const ready = computed(
-  () => !busy.value && outputDir.value.trim() !== "" && sources.value.length > 0,
+  () =>
+    !busy.value &&
+    outputDir.value.trim() !== "" &&
+    sources.value.length > 0 &&
+    !(
+      hasPdfSources.value &&
+      (ocrPacksLoading.value || ocrLanguage.value === "")
+    ),
 );
 
 const successCount = computed(
@@ -121,6 +164,18 @@ function baseName(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+async function reveal(file: FileOutcome) {
+  if (!file.artifact) {
+    return;
+  }
+  errorText.value = "";
+  try {
+    await revealResult(file.artifact);
+  } catch (error) {
+    errorText.value = describeIpcError(error);
+  }
+}
+
 async function chooseFolder() {
   errorText.value = "";
   try {
@@ -151,12 +206,41 @@ function removeSource(path: string) {
   sources.value = sources.value.filter((item) => item !== path);
 }
 
+async function loadOcrPacks() {
+  ocrPacksLoading.value = true;
+  ocrPacksError.value = "";
+  try {
+    ocrPacks.value = await installedOcrPacks();
+    const installed = new Set(ocrPacks.value.map((pack) => pack.language));
+    if (!ocrLanguage.value || !installed.has(ocrLanguage.value)) {
+      if (installed.has("id")) {
+        ocrLanguage.value = "id";
+      } else if (installed.has("en")) {
+        ocrLanguage.value = "en";
+      } else {
+        ocrLanguage.value = "";
+      }
+    }
+  } catch (error) {
+    ocrPacks.value = [];
+    ocrLanguage.value = "";
+    ocrPacksError.value = describeIpcError(error);
+  } finally {
+    ocrPacksLoading.value = false;
+  }
+}
+
+onMounted(loadOcrPacks);
+
 async function run() {
+  if (hasPdfSources.value && !ocrLanguage.value) {
+    return;
+  }
   await start({
     output_dir: outputDir.value.trim(),
     sources: [...sources.value],
     label: "conversion",
-    ocr_language: ocrLanguage.value,
+    ...(ocrLanguage.value ? { ocr_language: ocrLanguage.value } : {}),
   });
 }
 </script>
@@ -215,12 +299,40 @@ async function run() {
     <div class="field">
       <label class="inline-field">
         Bahasa OCR PDF
-        <select v-model="ocrLanguage" class="select" :disabled="busy">
-          <option value="id">Indonesia</option>
-          <option value="en">English</option>
+        <select
+          v-model="ocrLanguage"
+          class="select"
+          :disabled="busy || ocrPacksLoading || ocrPacks.length === 0"
+        >
+          <option value="" disabled>
+            {{ ocrPacksLoading ? "Memeriksa paket..." : "Tidak ada paket OCR" }}
+          </option>
+          <option
+            v-for="option in ocrOptions"
+            :key="option.value"
+            :value="option.value"
+            :disabled="!option.installed"
+          >
+            {{ option.label }} -
+            {{ option.installed ? `terpasang (${option.tags.join(", ")})` : "tidak terpasang" }}
+          </option>
         </select>
       </label>
     </div>
+    <p class="panel-note" aria-live="polite">
+      <template v-if="ocrPacksLoading">Memeriksa paket OCR Windows...</template>
+      <template v-else-if="installedOcrSummary">
+        Paket OCR terpasang: {{ installedOcrSummary }}. Bahasa yang dipilih dipakai untuk halaman PDF
+        tanpa teks.
+      </template>
+      <template v-else>Tidak ada paket OCR Windows terpasang.</template>
+    </p>
+    <p v-if="ocrPacksError" class="error-text">
+      Gagal memeriksa paket OCR: {{ ocrPacksError }}
+    </p>
+    <p v-if="ocrBlocked" class="panel-note warning-text">
+      Pilih file non-PDF atau pasang paket OCR Windows untuk memulai konversi PDF.
+    </p>
 
     <div class="field">
       <button
@@ -275,6 +387,14 @@ async function run() {
             {{ file.code }}: {{ file.message }}
           </span>
         </div>
+        <button
+          v-if="file.artifact"
+          type="button"
+          class="button button-small result-action"
+          @click="reveal(file)"
+        >
+          Tampilkan di Explorer
+        </button>
       </li>
     </ul>
   </div>

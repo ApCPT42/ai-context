@@ -5,17 +5,17 @@
 //! chooses Indonesian or English; the user profile default is not used.
 
 #[cfg(windows)]
-pub(crate) use windows_impl::Recognizer;
+pub(crate) use windows_impl::{Recognizer, installed_packs};
 
 #[cfg(not(windows))]
-pub(crate) use fallback::Recognizer;
+pub(crate) use fallback::{Recognizer, installed_packs};
 
 #[cfg(windows)]
 mod windows_impl {
     use std::path::Path;
     use std::sync::Mutex;
 
-    use crate::manifest::OcrLanguage;
+    use crate::manifest::{OcrLanguage, OcrPack};
     use windows::Globalization::Language;
     use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
     use windows::Media::Ocr::OcrEngine;
@@ -146,6 +146,22 @@ mod windows_impl {
         None
     }
 
+    /// Windows OCR packs found in the installed language folders.
+    pub(crate) fn installed_packs() -> Vec<OcrPack> {
+        let mut packs = Vec::new();
+        for language in OcrLanguage::ALL {
+            for tag in language.tags() {
+                if pack_installed(tag) {
+                    packs.push(OcrPack {
+                        language,
+                        tag: (*tag).to_string(),
+                    });
+                }
+            }
+        }
+        packs
+    }
+
     /// Windows OCR packs live in `%WINDIR%\OCR\<language-tag>`. Checking the
     /// folder avoids an unstable repeated language-list call.
     fn pack_installed(tag: &str) -> bool {
@@ -170,7 +186,11 @@ mod windows_impl {
 
 #[cfg(not(windows))]
 mod fallback {
-    use crate::manifest::OcrLanguage;
+    use crate::manifest::{OcrLanguage, OcrPack};
+
+    pub(crate) fn installed_packs() -> Vec<OcrPack> {
+        Vec::new()
+    }
 
     /// OCR is not available outside Windows in this build.
     pub(crate) struct Recognizer;

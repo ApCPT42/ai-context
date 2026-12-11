@@ -11,6 +11,7 @@ pub fn run() {
         .manage(tasks::TaskRegistry::default())
         .invoke_handler(tauri::generate_handler![
             commands::doc_engine_available,
+            commands::installed_ocr_packs,
             commands::start_task,
             commands::cancel_task,
             commands::get_task,
