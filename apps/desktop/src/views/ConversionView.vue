@@ -10,8 +10,8 @@ import TaskPanel from "../components/TaskPanel.vue";
     </header>
 
     <p class="notice">
-      Tahap ini mengonversi TXT, Markdown, CSV, JSON, dan XML. Konversi berjalan lokal, dan file
-      sumber tidak diubah. Folder output boleh di mana saja, di drive mana pun.
+      Tahap ini mengonversi TXT, Markdown, CSV, JSON, XML, dan XLSX. Konversi berjalan lokal, dan
+      file sumber tidak diubah. Folder output boleh di mana saja, di drive mana pun.
     </p>
 
     <TaskPanel />
@@ -23,6 +23,7 @@ import TaskPanel from "../components/TaskPanel.vue";
         <li>CSV menjadi tabel bersih di <code>tables/</code></li>
         <li>JSON menjadi <code>metadata/data.json</code>, plus tabel bila isinya array objek datar</li>
         <li>XML menjadi <code>metadata/source.xml</code>, pohon elemen, dan tabel bila barisnya berulang</li>
+        <li>XLSX menjadi CSV per sheet, plus metadata workbook, formula, gambar, dan data chart</li>
       </ul>
     </div>
 

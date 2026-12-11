@@ -5,6 +5,7 @@ use crate::manifest::{Artifact, Warning};
 pub(crate) mod csv;
 pub(crate) mod json;
 pub(crate) mod text;
+pub(crate) mod xlsx;
 pub(crate) mod xml;
 
 pub(crate) struct OutputFile {
@@ -30,6 +31,9 @@ pub(crate) fn convert(
         Format::Csv => csv::convert(source_stem, text),
         Format::Json => json::convert(source_stem, text),
         Format::Xml => xml::convert(source_stem, text),
+        Format::Xlsx => Err(ConvertError::InvalidXlsx {
+            message: "XLSX needs the original file bytes".to_string(),
+        }),
     }
 }
 

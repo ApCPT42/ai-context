@@ -10,7 +10,7 @@ pub enum ConvertError {
     SourceNotFile { path: String },
 
     #[error(
-        "unsupported file type '.{extension}': supported types are .txt, .md, .markdown, .csv, .json, and .xml"
+        "unsupported file type '.{extension}': supported types are .txt, .md, .markdown, .csv, .json, .xml, and .xlsx"
     )]
     UnsupportedFormat { extension: String },
 
@@ -31,6 +31,9 @@ pub enum ConvertError {
 
     #[error("XML DOCTYPE is not allowed: {message}")]
     UnsafeXml { message: String },
+
+    #[error("XLSX could not be read: {message}")]
+    InvalidXlsx { message: String },
 
     #[error("input is too large ({size} bytes); the limit is {limit} bytes")]
     InputTooLarge { size: u64, limit: u64 },
@@ -74,6 +77,7 @@ impl ConvertError {
             Self::InvalidJson { .. } => "invalid_json",
             Self::InvalidXml { .. } => "invalid_xml",
             Self::UnsafeXml { .. } => "unsafe_xml",
+            Self::InvalidXlsx { .. } => "invalid_xlsx",
             Self::InputTooLarge { .. } => "input_too_large",
             Self::OutputNotDir { .. } => "output_not_dir",
             Self::OutputExists { .. } => "output_exists",

@@ -114,7 +114,7 @@ export async function pickFiles(
     directory: false,
     multiple: true,
     title,
-    filters: [{ name: "File teks", extensions }],
+    filters: [{ name: "File yang didukung", extensions }],
   });
   if (Array.isArray(selected)) {
     return selected;

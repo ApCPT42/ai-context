@@ -10,7 +10,7 @@ use crate::manifest::{
 };
 use crate::staging::PackageDraft;
 
-/// Largest text input accepted in stage 1.
+/// Largest input file accepted by the converter.
 pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// One conversion job.
@@ -88,8 +88,6 @@ pub fn convert(request: &ConvertRequest) -> Result<ConversionOutcome, ConvertErr
     }
     let source_sha256 = sha256_hex(&bytes);
 
-    let text = crate::text::decode(&bytes, &request.source)?;
-
     let source_name = request
         .source
         .file_name()
@@ -101,13 +99,19 @@ pub fn convert(request: &ConvertRequest) -> Result<ConversionOutcome, ConvertErr
         .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".to_string());
 
-    let mut converted = converters::convert(detection.format, &source_stem, &text)?;
-    if text.is_empty() && !matches!(detection.format, Format::Json | Format::Xml) {
-        converted.warnings.push(Warning {
-            code: "EMPTY_INPUT".to_string(),
-            message: "Source file is empty; the package has no content.".to_string(),
-        });
-    }
+    let converted = if detection.format == Format::Xlsx {
+        converters::xlsx::convert(&source_stem, &bytes)?
+    } else {
+        let text = crate::text::decode(&bytes, &request.source)?;
+        let mut converted = converters::convert(detection.format, &source_stem, &text)?;
+        if text.is_empty() && !matches!(detection.format, Format::Json | Format::Xml) {
+            converted.warnings.push(Warning {
+                code: "EMPTY_INPUT".to_string(),
+                message: "Source file is empty; the package has no content.".to_string(),
+            });
+        }
+        converted
+    };
     let warnings = converted.warnings;
     let status = if warnings.is_empty() {
         Status::Success

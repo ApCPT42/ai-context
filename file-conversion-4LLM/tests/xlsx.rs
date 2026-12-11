@@ -1,0 +1,421 @@
+use std::fs;
+use std::io::{Cursor, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use file_conversion_4llm::{
+    ConvertError, ConvertRequest, Format, Status, convert, detect_file,
+};
+use zip::write::SimpleFileOptions;
+
+struct TempRoot {
+    path: PathBuf,
+}
+
+impl TempRoot {
+    fn new(tag: &str) -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "fc4llm-xlsx-{}-{tag}-{nanos}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+
+    fn output(&self) -> PathBuf {
+        let output = self.path.join("output folder");
+        fs::create_dir(&output).unwrap();
+        output
+    }
+
+    fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.path.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+}
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn read_manifest(package: &Path) -> file_conversion_4llm::Manifest {
+    let text = fs::read_to_string(package.join("manifest.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn xlsx(parts: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut buffer = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut buffer);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (name, bytes) in parts {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    buffer.into_inner()
+}
+
+const CONTENT_TYPES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="xml" ContentType="application/xml"/>
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+</Types>"#;
+
+fn workbook_xml(sheets: &str) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<workbookPr date1904="0"/>
+<sheets>{sheets}</sheets>
+</workbook>"#
+    )
+}
+
+fn workbook_rels(sheet_count: usize) -> String {
+    let mut rels = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#,
+    );
+    for index in 1..=sheet_count {
+        rels.push_str(&format!(
+            r#"<Relationship Id="rId{index}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{index}.xml"/>"#
+        ));
+    }
+    rels.push_str(
+        r#"<Relationship Id="rId90" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>
+<Relationship Id="rId91" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#,
+    );
+    rels
+}
+
+const SHARED_STRINGS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="3" uniqueCount="3">
+<si><t>KODE</t></si><si><t>PREMI</t></si><si><t>TANGGAL</t></si>
+</sst>"#;
+
+const STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts count="2">
+<numFmt numFmtId="164" formatCode="00000"/>
+<numFmt numFmtId="165" formatCode="yyyy-mm-dd"/>
+</numFmts>
+<fonts count="1"><font/></fonts>
+<fills count="1"><fill/></fills>
+<borders count="1"><border/></borders>
+<cellStyleXfs count="1"><xf numFmtId="0"/></cellStyleXfs>
+<cellXfs count="4">
+<xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="4"/><xf numFmtId="165"/>
+</cellXfs>
+</styleSheet>"#;
+
+const SHEET_ONE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<dimension ref="A1:C5"/>
+<sheetData>
+<row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c></row>
+<row r="2"><c r="A2" s="1"><v>1</v></c><c r="B2" s="2"><v>125000.5</v></c><c r="C2" s="3"><v>45292</v></c></row>
+<row r="3"><c r="A3" s="1"><f>A2+1</f><v>2</v></c></row>
+<row r="4" hidden="1"><c r="B4" t="inlineStr"><is><t>catatan</t></is></c></row>
+</sheetData>
+<cols><col min="4" max="4" hidden="1"/></cols>
+<mergeCells count="1"><mergeCell ref="A5:B5"/></mergeCells>
+<conditionalFormatting sqref="B2"><cfRule type="cellIs" priority="1" operator="greaterThan" formula="1000"/></conditionalFormatting>
+<hyperlinks><hyperlink ref="A2" r:id="rId1"/></hyperlinks>
+</worksheet>"#;
+
+const SHEET_ONE_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/report" TargetMode="External"/>
+</Relationships>"#;
+
+const SHEET_TWO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>SELECT * FROM demo</t></is></c></row></sheetData>
+</worksheet>"#;
+
+fn basic_workbook() -> Vec<u8> {
+    let workbook = workbook_xml(
+        r#"<sheet name="Premium" sheetId="1" r:id="rId1"/><sheet name="Query" sheetId="2" state="hidden" r:id="rId2"/>"#,
+    );
+    let rels = workbook_rels(2);
+    xlsx(&[
+        ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/sharedStrings.xml", SHARED_STRINGS.as_bytes()),
+        ("xl/styles.xml", STYLES.as_bytes()),
+        ("xl/worksheets/sheet1.xml", SHEET_ONE.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", SHEET_ONE_RELS.as_bytes()),
+        ("xl/worksheets/sheet2.xml", SHEET_TWO.as_bytes()),
+    ])
+}
+
+const DRAWING_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>KODE</t></is></c><c r="B1" t="inlineStr"><is><t>PREMI</t></is></c></row>
+<row r="2"><c r="A2"><v>1</v></c><c r="B2"><v>10</v></c></row>
+<row r="3"><c r="A3"><v>2</v></c><c r="B3"><v>20</v></c></row>
+</sheetData>
+<drawing r:id="rId1"/>
+</worksheet>"#;
+
+const DRAWING_SHEET_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/>
+</Relationships>"#;
+
+const DRAWING: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+<xdr:twoCellAnchor>
+<xdr:from><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>
+<xdr:to><xdr:col>6</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>10</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>
+<xdr:pic><xdr:blipFill><a:blip r:embed="rId1"/></xdr:blipFill></xdr:pic>
+<xdr:graphicFrame><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rId2"/></a:graphicData></a:graphic></xdr:graphicFrame>
+</xdr:twoCellAnchor>
+</xdr:wsDr>"#;
+
+const DRAWING_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/>
+</Relationships>"#;
+
+const CHART: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<c:chart>
+<c:title><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:t>Premi</a:t></a:r></a:p></c:rich></c:tx></c:title>
+<c:plotArea><c:barChart><c:barDir val="col"/>
+<c:ser>
+<c:idx val="0"/>
+<c:tx><c:strRef><c:f>Premium!$B$1</c:f></c:strRef></c:tx>
+<c:cat><c:strRef><c:f>Premium!$A$2:$A$3</c:f></c:strRef></c:cat>
+<c:val><c:numRef><c:f>Premium!$B$2:$B$3</c:f><c:numCache><c:ptCount val="2"/><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt></c:numCache></c:numRef></c:val>
+</c:ser>
+</c:barChart></c:plotArea>
+</c:chart>
+</c:chartSpace>"#;
+
+const IMAGE: &[u8] = b"\x89PNG\r\n\x1a\nfake-image-bytes";
+
+fn drawing_workbook(image: &[u8]) -> Vec<u8> {
+    let workbook = workbook_xml(r#"<sheet name="Premium" sheetId="1" r:id="rId1"/>"#);
+    let rels = workbook_rels(1);
+    xlsx(&[
+        ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/styles.xml", STYLES.as_bytes()),
+        ("xl/worksheets/sheet1.xml", DRAWING_SHEET.as_bytes()),
+        (
+            "xl/worksheets/_rels/sheet1.xml.rels",
+            DRAWING_SHEET_RELS.as_bytes(),
+        ),
+        ("xl/drawings/drawing1.xml", DRAWING.as_bytes()),
+        ("xl/drawings/_rels/drawing1.xml.rels", DRAWING_RELS.as_bytes()),
+        ("xl/charts/chart1.xml", CHART.as_bytes()),
+        ("xl/media/image1.png", image),
+    ])
+}
+
+#[test]
+fn xlsx_two_sheets_become_tables_and_formulas() {
+    let root = TempRoot::new("basic");
+    let output = root.output();
+    let bytes = basic_workbook();
+    let source = root.file("Laporan 2026.xlsx", &bytes);
+
+    assert_eq!(detect_file(&source).unwrap().format, Format::Xlsx);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xlsx",
+    ))
+    .unwrap();
+
+    let table = fs::read_to_string(outcome.package_dir.join("tables/Premium.csv")).unwrap();
+    assert_eq!(
+        table,
+        "KODE,PREMI,TANGGAL\n00001,\"125,000.50\",2024-01-01\n00002,,\n,catatan,\n"
+    );
+
+    let query = fs::read_to_string(outcome.package_dir.join("tables/Query.csv")).unwrap();
+    assert_eq!(query, "SELECT * FROM demo\n");
+
+    let workbook_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/workbook.json")).unwrap();
+    let workbook: serde_json::Value = serde_json::from_str(&workbook_text).unwrap();
+    assert_eq!(workbook["sheet_count"], 2);
+    assert_eq!(workbook["sheets"][0]["name"], "Premium");
+    assert_eq!(workbook["sheets"][0]["merged"][0], "A5:B5");
+    assert_eq!(workbook["sheets"][0]["hidden_rows"][0], 3);
+    assert_eq!(workbook["sheets"][0]["hidden_columns"][0], "D");
+    assert_eq!(
+        workbook["sheets"][0]["hyperlinks"][0]["target"],
+        "https://example.com/report"
+    );
+    assert_eq!(workbook["sheets"][1]["state"], "hidden");
+
+    let formulas_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/formulas.json")).unwrap();
+    let formulas: serde_json::Value = serde_json::from_str(&formulas_text).unwrap();
+    assert_eq!(formulas["formulas"][0]["cell"], "A3");
+    assert_eq!(formulas["formulas"][0]["formula"], "A2+1");
+    assert_eq!(formulas["formulas"][0]["cached"], "2");
+    assert_eq!(formulas["formulas"][0]["status"], "cached");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.source.format, "xlsx");
+    assert_eq!(manifest.status, Status::Partial);
+    let codes: Vec<&str> = manifest
+        .warnings
+        .iter()
+        .map(|warning| warning.code.as_str())
+        .collect();
+    assert!(codes.contains(&"CONDITIONAL_FORMATTING_NOT_EXTRACTED"));
+    assert!(outcome.package_dir.join("tables/Premium.csv").is_file());
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+}
+
+#[test]
+fn xlsx_extracts_images_and_chart_references() {
+    let root = TempRoot::new("drawing");
+    let output = root.output();
+    let source = root.file("grafik.xlsx", &drawing_workbook(IMAGE));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xlsx-drawing",
+    ))
+    .unwrap();
+
+    let images: Vec<_> = outcome
+        .manifest
+        .artifacts
+        .iter()
+        .filter(|artifact| artifact.kind == "image")
+        .collect();
+    assert_eq!(images.len(), 1);
+    assert_eq!(
+        fs::read(outcome.package_dir.join(&images[0].path)).unwrap(),
+        IMAGE
+    );
+
+    let charts: Vec<_> = outcome
+        .manifest
+        .artifacts
+        .iter()
+        .filter(|artifact| artifact.kind == "chart")
+        .collect();
+    assert_eq!(charts.len(), 1);
+    let chart_text = fs::read_to_string(outcome.package_dir.join(&charts[0].path)).unwrap();
+    let chart: serde_json::Value = serde_json::from_str(&chart_text).unwrap();
+    assert_eq!(chart["type"], "bar");
+    assert_eq!(chart["title"], "Premi");
+    assert_eq!(chart["series"][0]["name_ref"], "Premium!$B$1");
+    assert_eq!(chart["series"][0]["category_ref"], "Premium!$A$2:$A$3");
+    assert_eq!(chart["series"][0]["cached"][1], "20");
+
+    let workbook_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/workbook.json")).unwrap();
+    let workbook: serde_json::Value = serde_json::from_str(&workbook_text).unwrap();
+    assert_eq!(workbook["images"][0]["anchor"]["from"], "D2");
+    assert_eq!(workbook["images"][0]["anchor"]["to"], "G11");
+    assert_eq!(workbook["sheets"][0]["images"][0]["sheet"], "Premium");
+
+    let codes: Vec<&str> = outcome
+        .manifest
+        .warnings
+        .iter()
+        .map(|warning| warning.code.as_str())
+        .collect();
+    assert!(codes.contains(&"CHART_RENDER_UNAVAILABLE"));
+    assert_eq!(outcome.manifest.status, Status::Partial);
+}
+
+#[test]
+fn large_images_are_skipped_with_a_warning() {
+    let root = TempRoot::new("large-image");
+    let output = root.output();
+    let large = vec![0u8; 16 * 1024 * 1024 + 1];
+    let source = root.file("besar.xlsx", &drawing_workbook(&large));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xlsx-large",
+    ))
+    .unwrap();
+
+    assert_eq!(outcome.manifest.status, Status::Partial);
+    assert!(
+        outcome
+            .manifest
+            .artifacts
+            .iter()
+            .all(|artifact| artifact.kind != "image")
+    );
+    assert!(
+        outcome
+            .manifest
+            .artifacts
+            .iter()
+            .any(|artifact| artifact.kind == "chart")
+    );
+    assert!(
+        outcome
+            .manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "IMAGE_TOO_LARGE")
+    );
+    assert!(!outcome.package_dir.join("images").exists());
+
+    let table = fs::read_to_string(outcome.package_dir.join("tables/Premium.csv")).unwrap();
+    assert!(table.contains("KODE,PREMI"));
+}
+
+#[test]
+fn xlsx_without_a_workbook_part_is_rejected() {
+    let root = TempRoot::new("not-xlsx");
+    let output = root.output();
+    let source = root.file("fake.xlsx", &xlsx(&[("mimetype", b"plain" as &[u8])]));
+
+    assert!(matches!(
+        convert(&ConvertRequest::new(
+            source.as_path(),
+            output.as_path(),
+            "task-xlsx-bad"
+        )),
+        Err(ConvertError::InvalidXlsx { .. })
+    ));
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+}
+
+#[test]
+fn xlsx_extension_with_pdf_bytes_is_rejected() {
+    let root = TempRoot::new("pdf-xlsx");
+    let source = root.file("fake.xlsx", b"%PDF-1.7\n");
+
+    assert!(matches!(
+        detect_file(&source),
+        Err(ConvertError::BinaryInput { .. })
+    ));
+}

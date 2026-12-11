@@ -221,6 +221,7 @@ fn rejects_unsupported_format_and_missing_source() {
     assert!(message.contains(".csv"), "{message}");
     assert!(message.contains(".json"), "{message}");
     assert!(message.contains(".xml"), "{message}");
+    assert!(message.contains(".xlsx"), "{message}");
     assert!(!message.contains("stage 1"), "{message}");
 
     assert!(matches!(
