@@ -104,8 +104,17 @@ fn unique_destination(output_dir: &Path, source_stem: &str, task_id: &str) -> Pa
     ))
 }
 
-/// Replace Windows-reserved characters and trim dots/spaces at both ends.
-fn sanitize_stem(stem: &str) -> String {
+/// Names Windows reserves for devices. They cannot be used as a file or
+/// folder name, even when an extension follows.
+const WINDOWS_RESERVED_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "COM1", "COM2", "COM3", "COM4",
+    "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
+    "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// Replace Windows-reserved characters, trim dots/spaces at both ends, and
+/// prefix device names such as `CON` or `LPT1`.
+pub(crate) fn sanitize_stem(stem: &str) -> String {
     let mut cleaned = String::with_capacity(stem.len());
     for character in stem.chars() {
         if character.is_control() || matches!(character, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
@@ -116,10 +125,19 @@ fn sanitize_stem(stem: &str) -> String {
     }
     let trimmed = cleaned.trim_matches(|character: char| character == '.' || character == ' ');
     if trimmed.is_empty() {
-        "file".to_string()
-    } else {
-        trimmed.to_string()
+        return "file".to_string();
     }
+    if is_windows_reserved(trimmed) {
+        return format!("_{trimmed}");
+    }
+    trimmed.to_string()
+}
+
+/// Check the part before the first dot, because `CON.txt` is reserved too.
+fn is_windows_reserved(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or(name);
+    let upper = base.to_ascii_uppercase();
+    WINDOWS_RESERVED_NAMES.contains(&upper.as_str())
 }
 
 #[cfg(test)]
@@ -132,5 +150,15 @@ mod tests {
         assert_eq!(sanitize_stem("..."), "file");
         assert_eq!(sanitize_stem(" laporan "), "laporan");
         assert_eq!(sanitize_stem("数据 2026"), "数据 2026");
+    }
+
+    #[test]
+    fn prefixes_windows_device_names() {
+        assert_eq!(sanitize_stem("CON"), "_CON");
+        assert_eq!(sanitize_stem("nul.csv"), "_nul.csv");
+        assert_eq!(sanitize_stem("lpt9"), "_lpt9");
+        assert_eq!(sanitize_stem("Com1"), "_Com1");
+        assert_eq!(sanitize_stem("console"), "console");
+        assert_eq!(sanitize_stem("COM10"), "COM10");
     }
 }

@@ -1,13 +1,15 @@
 //! File Conversion 4LLM.
 //!
-//! Stage 1 converts UTF-8 or UTF-16 text files (`.txt`, `.md`, `.markdown`)
-//! into a deterministic output package:
+//! Stage 2 converts UTF-8 or UTF-16 text files (`.txt`, `.md`, `.markdown`,
+//! `.csv`, `.json`, `.xml`) into a deterministic output package:
 //!
 //! ```text
 //! <output>/<source-stem>__<task-id>/
 //! ├── README.md
 //! ├── manifest.json
-//! └── content.md
+//! ├── content.md          # TXT and Markdown
+//! ├── tables/             # CSV, or a table from JSON/XML
+//! └── metadata/           # JSON data, XML text and tree
 //! ```
 //!
 //! The source file is never modified. A package is written in a staging

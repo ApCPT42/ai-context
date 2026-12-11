@@ -89,20 +89,6 @@ pub fn convert(request: &ConvertRequest) -> Result<ConversionOutcome, ConvertErr
     let source_sha256 = sha256_hex(&bytes);
 
     let text = crate::text::decode(&bytes, &request.source)?;
-    let content = converters::text::render(detection.format, &text);
-
-    let mut warnings = Vec::new();
-    if text.is_empty() {
-        warnings.push(Warning {
-            code: "EMPTY_INPUT".to_string(),
-            message: "Source file is empty; content.md has no text.".to_string(),
-        });
-    }
-    let status = if warnings.is_empty() {
-        Status::Success
-    } else {
-        Status::Partial
-    };
 
     let source_name = request
         .source
@@ -115,8 +101,24 @@ pub fn convert(request: &ConvertRequest) -> Result<ConversionOutcome, ConvertErr
         .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".to_string());
 
+    let mut converted = converters::convert(detection.format, &source_stem, &text)?;
+    if text.is_empty() && !matches!(detection.format, Format::Json | Format::Xml) {
+        converted.warnings.push(Warning {
+            code: "EMPTY_INPUT".to_string(),
+            message: "Source file is empty; the package has no content.".to_string(),
+        });
+    }
+    let warnings = converted.warnings;
+    let status = if warnings.is_empty() {
+        Status::Success
+    } else {
+        Status::Partial
+    };
+
     let draft = PackageDraft::create(&request.output_dir, &source_stem, &request.task_id)?;
-    draft.write("content.md", content.as_bytes())?;
+    for file in &converted.files {
+        draft.write(&file.path, &file.bytes)?;
+    }
 
     let readme = render_readme(
         &source_name,
@@ -125,6 +127,8 @@ pub fn convert(request: &ConvertRequest) -> Result<ConversionOutcome, ConvertErr
         status,
         &source_sha256,
         &warnings,
+        &converted.artifacts,
+        &converted.summary,
     );
     draft.write("README.md", readme.as_bytes())?;
 
@@ -142,10 +146,7 @@ pub fn convert(request: &ConvertRequest) -> Result<ConversionOutcome, ConvertErr
             name: "file-conversion-4llm".to_string(),
             version: env!("CARGO_PKG_VERSION").to_string(),
         }],
-        artifacts: vec![Artifact {
-            kind: "content".to_string(),
-            path: "content.md".to_string(),
-        }],
+        artifacts: converted.artifacts,
         warnings,
         elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
     };
@@ -187,6 +188,22 @@ fn validate_task_id(task_id: &str) -> Result<(), ConvertError> {
     }
 }
 
+/// Percent-encode a relative path so spaces and other reserved characters do
+/// not break the Markdown link.
+fn link_target(path: &str) -> String {
+    let mut target = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        let plain = byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/');
+        if plain {
+            target.push(char::from(byte));
+        } else {
+            target.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    target
+}
+
 fn render_readme(
     source_name: &str,
     format: Format,
@@ -194,6 +211,8 @@ fn render_readme(
     status: Status,
     sha256: &str,
     warnings: &[Warning],
+    artifacts: &[Artifact],
+    summary: &[String],
 ) -> String {
     let mut readme = String::new();
     readme.push_str("# ");
@@ -203,8 +222,24 @@ fn render_readme(
     readme.push_str(&format!("- Format: `{}`\n", format.as_str()));
     readme.push_str(&format!("- Mode: `{}`\n", mode.as_str()));
     readme.push_str(&format!("- Status: `{}`\n", status.as_str()));
-    readme.push_str("- Content: [content.md](content.md)\n");
     readme.push_str("- Manifest: [manifest.json](manifest.json)\n");
+
+    if !summary.is_empty() {
+        readme.push_str("\nSummary:\n");
+        for line in summary {
+            readme.push_str(&format!("- {line}\n"));
+        }
+    }
+
+    readme.push_str("\nArtifacts:\n");
+    for artifact in artifacts {
+        readme.push_str(&format!(
+            "- `{}`: [{}]({})\n",
+            artifact.kind,
+            artifact.path,
+            link_target(&artifact.path)
+        ));
+    }
     readme.push_str(&format!("\nSource SHA-256: `{sha256}`\n"));
 
     if !warnings.is_empty() {
@@ -251,9 +286,35 @@ mod tests {
             Status::Success,
             "abc",
             &[],
+            &[Artifact {
+                kind: "content".to_string(),
+                path: "content.md".to_string(),
+            }],
+            &["Text: 1 lines.".to_string()],
         );
         assert!(readme.contains("# catatan.txt"));
         assert!(readme.contains("[content.md](content.md)"));
         assert!(!readme.contains("C:\\"));
+    }
+
+    #[test]
+    fn readme_links_encode_spaces() {
+        let readme = render_readme(
+            "penjualan 2026.csv",
+            Format::Csv,
+            Mode::Smart,
+            Status::Success,
+            "abc",
+            &[],
+            &[Artifact {
+                kind: "table".to_string(),
+                path: "tables/penjualan 2026.csv".to_string(),
+            }],
+            &[],
+        );
+        assert!(
+            readme.contains("[tables/penjualan 2026.csv](tables/penjualan%202026.csv)"),
+            "{readme}"
+        );
     }
 }

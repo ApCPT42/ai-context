@@ -14,6 +14,9 @@ const HEAD_BYTES: usize = 8 * 1024;
 pub enum Format {
     Txt,
     Md,
+    Csv,
+    Json,
+    Xml,
 }
 
 impl Format {
@@ -22,6 +25,9 @@ impl Format {
         match self {
             Self::Txt => "txt",
             Self::Md => "md",
+            Self::Csv => "csv",
+            Self::Json => "json",
+            Self::Xml => "xml",
         }
     }
 }
@@ -63,6 +69,9 @@ pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
     let format = match extension.as_str() {
         "txt" => Format::Txt,
         "md" | "markdown" => Format::Md,
+        "csv" => Format::Csv,
+        "json" => Format::Json,
+        "xml" => Format::Xml,
         _ => {
             return Err(ConvertError::UnsupportedFormat { extension });
         }

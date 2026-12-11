@@ -18,6 +18,18 @@ pub enum ConvertError {
     #[error("text encoding is not supported (expected UTF-8 or UTF-16 with a byte-order mark): {path}")]
     TextEncoding { path: String },
 
+    #[error("CSV could not be parsed: {message}")]
+    InvalidCsv { message: String },
+
+    #[error("JSON could not be parsed: {message}")]
+    InvalidJson { message: String },
+
+    #[error("XML could not be parsed: {message}")]
+    InvalidXml { message: String },
+
+    #[error("XML DOCTYPE is not allowed: {message}")]
+    UnsafeXml { message: String },
+
     #[error("input is too large ({size} bytes); the limit is {limit} bytes")]
     InputTooLarge { size: u64, limit: u64 },
 
