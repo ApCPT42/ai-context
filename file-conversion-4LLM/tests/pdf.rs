@@ -85,11 +85,18 @@ fn build_pdf(pages: &[Option<&str>]) -> Vec<u8> {
         ));
     }
 
+    let objects: Vec<Vec<u8>> = objects.into_iter().map(String::into_bytes).collect();
+    assemble_pdf(&objects)
+}
+
+fn assemble_pdf(objects: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
     let mut offsets = Vec::new();
     for (index, object) in objects.iter().enumerate() {
         offsets.push(out.len());
-        out.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", index + 1).as_bytes());
+        out.extend_from_slice(format!("{} 0 obj\n", index + 1).as_bytes());
+        out.extend_from_slice(object);
+        out.extend_from_slice(b"\nendobj\n");
     }
 
     let xref = out.len();
@@ -106,6 +113,32 @@ fn build_pdf(pages: &[Option<&str>]) -> Vec<u8> {
         .as_bytes(),
     );
     out
+}
+
+fn build_pdf_with_image() -> Vec<u8> {
+    let image = [0xFFu8, 0x00, 0x00];
+    let content = b"BT /F1 14 Tf 72 720 Td (Halo gambar) Tj ET q 8 0 0 8 72 680 cm /Im1 Do Q";
+    let mut image_object = format!(
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+        image.len()
+    )
+    .into_bytes();
+    image_object.extend_from_slice(&image);
+    image_object.extend_from_slice(b"\nendstream");
+
+    let mut content_object = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+    content_object.extend_from_slice(content);
+    content_object.extend_from_slice(b"\nendstream");
+
+    assemble_pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [5 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+        image_object,
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> /XObject << /Im1 4 0 R >> >> /Contents 6 0 R >>".to_vec(),
+        content_object,
+    ])
 }
 
 fn escape_pdf(text: &str) -> String {
@@ -148,6 +181,41 @@ fn converts_pdf_text_and_warns_for_a_page_without_text() {
         manifest.warnings
     );
     assert_eq!(fs::read(&source).unwrap(), bytes);
+}
+
+#[test]
+fn pdf_images_are_reported() {
+    let root = TempRoot::new("images");
+    let output = root.output();
+    let bytes = build_pdf_with_image();
+    let source = root.file("bergambar.pdf", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pdf-images",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Halo gambar"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "IMAGES_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(
+        readme.contains("Layout and tables are not reconstructed"),
+        "{readme}"
+    );
 }
 
 #[test]

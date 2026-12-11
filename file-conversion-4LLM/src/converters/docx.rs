@@ -29,6 +29,8 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         .map_err(|error| invalid(&error))?;
     let macro_present = zip.file_names().any(|name| name == "word/vbaProject.bin");
     let comments_present = zip.file_names().any(|name| name == "word/comments.xml");
+    let footnotes = count_notes(&mut zip, "word/footnotes.xml", "footnotes", "footnote")?;
+    let endnotes = count_notes(&mut zip, "word/endnotes.xml", "endnotes", "endnote")?;
 
     let mut renderer = Renderer {
         styles,
@@ -99,6 +101,15 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         warnings.push(warning(
             "COMMENTS_NOT_EXTRACTED",
             "The document has comments; this stage does not extract them.",
+        ));
+    }
+    if footnotes + endnotes > 0 {
+        warnings.push(warning(
+            "NOTES_NOT_EXTRACTED",
+            &format!(
+                "{} footnote(s) and {} endnote(s) were not extracted.",
+                footnotes, endnotes
+            ),
         ));
     }
 
@@ -519,6 +530,29 @@ fn collapse_whitespace(value: &str) -> String {
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn count_notes(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    part: &str,
+    container: &str,
+    entry: &str,
+) -> Result<usize, ConvertError> {
+    let Some(xml) = ooxml::part_text(zip, part).map_err(|error| invalid(&error))? else {
+        return Ok(0);
+    };
+    let root = xmltree::parse(&xml)
+        .map_err(|error| invalid(&format!("{part} is not valid XML: {error}")))?;
+    let Some(notes) = root.child(container) else {
+        return Ok(0);
+    };
+    Ok(notes
+        .children_named(entry)
+        .filter(|note| {
+            let id = note.attr("id").unwrap_or_default();
+            !matches!(id, "-1" | "0") && !note.text().trim().is_empty()
+        })
+        .count())
 }
 
 fn read_styles(

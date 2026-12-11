@@ -98,6 +98,39 @@ fn docx() -> Vec<u8> {
     ])
 }
 
+fn docx_with_notes() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body><w:p><w:r><w:t>Halo</w:t><w:footnoteReference w:id="1"/><w:endnoteReference w:id="2"/></w:r></w:p></w:body>
+</w:document>"#;
+    let footnotes = r#"<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:footnote w:id="1"><w:p><w:r><w:t>Catatan kaki</w:t></w:r></w:p></w:footnote>
+</w:footnotes>"#;
+    let endnotes = r#"<w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:endnote w:id="2"><w:p><w:r><w:t>Catatan akhir</w:t></w:r></w:p></w:endnote>
+</w:endnotes>"#;
+
+    package_bytes(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/footnotes.xml", footnotes.as_bytes()),
+        ("word/endnotes.xml", endnotes.as_bytes()),
+    ])
+}
+
+fn docx_with_empty_notes() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body><w:p><w:r><w:t>Halo</w:t></w:r></w:p></w:body>
+</w:document>"#;
+    let footnotes = r#"<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:footnote w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
+<w:footnote w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>
+</w:footnotes>"#;
+
+    package_bytes(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/footnotes.xml", footnotes.as_bytes()),
+    ])
+}
+
 fn pptx() -> Vec<u8> {
     let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
@@ -165,6 +198,61 @@ fn converts_docx_to_markdown_tables_and_images() {
     assert!(manifest.artifacts.iter().any(|item| item.kind == "image"));
     assert!(manifest.artifacts.iter().all(|item| !item.path.contains(':')));
     assert_eq!(fs::read(&source).unwrap(), bytes);
+}
+
+#[test]
+fn docx_notes_are_reported() {
+    let root = TempRoot::new("docx-notes");
+    let output = root.output();
+    let source = root.file("bercatatan.docx", &docx_with_notes());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-notes",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Halo"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.source.format, "docx");
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "NOTES_NOT_EXTRACTED"
+                && warning.message.contains("1 footnote(s) and 1 endnote(s)")),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn docx_empty_notes_part_is_not_partial() {
+    let root = TempRoot::new("docx-empty-notes");
+    let output = root.output();
+    let source = root.file("kosong.docx", &docx_with_empty_notes());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-empty-notes",
+    ))
+    .unwrap();
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success);
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "NOTES_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
 }
 
 #[test]

@@ -2,7 +2,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
-use pdfium_render::prelude::Pdfium;
+use pdfium_render::prelude::{PdfPageObjectsCommon, Pdfium};
 
 use crate::converters::{Converted, OutputFile, artifact, warning};
 use crate::error::ConvertError;
@@ -38,6 +38,7 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     let mut with_text = 0usize;
     let mut without_text: Vec<usize> = Vec::new();
     let mut unreadable: Vec<String> = Vec::new();
+    let mut images = 0usize;
 
     for index in pages.as_range() {
         let number = index as usize + 1;
@@ -48,6 +49,11 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
                 continue;
             }
         };
+        images += page
+            .objects()
+            .iter()
+            .filter(|object| object.as_image_object().is_some())
+            .count();
         match page.text() {
             Ok(text) => {
                 let value = normalize_text(&text.all());
@@ -80,6 +86,14 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             ),
         ));
     }
+    if images > 0 {
+        warnings.push(warning(
+            "IMAGES_NOT_EXTRACTED",
+            &format!(
+                "{images} image object(s) are embedded in the PDF; this stage keeps text only."
+            ),
+        ));
+    }
     if !unreadable.is_empty() {
         warnings.push(warning(
             "PAGE_UNREADABLE",
@@ -102,10 +116,14 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         format!("{}\n", blocks.join("\n\n"))
     };
 
-    let summary = vec![format!(
+    let mut summary = vec![format!(
         "PDF: {page_count} pages, {with_text} with text, {} without text.",
         without_text.len()
     )];
+    if images > 0 {
+        summary.push(format!("Images not extracted: {images}."));
+    }
+    summary.push("Layout and tables are not reconstructed; page text is kept.".to_string());
 
     Ok(Converted {
         files: vec![OutputFile {
