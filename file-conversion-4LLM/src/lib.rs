@@ -21,13 +21,15 @@
 //! folder inside the output folder and published with one rename, so a
 //! failed conversion leaves no half-written package.
 //!
-//! Legacy `.doc` files need a local LibreOffice installation.
+//! Legacy `.doc` files need a local LibreOffice installation. PDF pages
+//! without a text layer use an installed Windows OCR language pack.
 
 mod converters;
 mod detector;
 mod dispatcher;
 mod error;
 mod manifest;
+mod ocr;
 mod ooxml;
 mod staging;
 mod text;
@@ -43,4 +45,9 @@ pub use manifest::{
 /// True when a local LibreOffice install can convert legacy `.doc` files.
 pub fn doc_engine_available() -> bool {
     converters::doc::engine_available()
+}
+
+/// True when a Windows OCR language pack is installed.
+pub fn ocr_engine_available() -> bool {
+    ocr::Recognizer::new().is_some()
 }

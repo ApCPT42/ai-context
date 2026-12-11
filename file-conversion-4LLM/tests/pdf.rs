@@ -180,7 +180,63 @@ fn converts_pdf_text_and_warns_for_a_page_without_text() {
         "{:?}",
         manifest.warnings
     );
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|item| item.code == "OCR_APPLIED"),
+        "{:?}",
+        manifest.warnings
+    );
     assert_eq!(fs::read(&source).unwrap(), bytes);
+}
+
+#[test]
+fn scanned_pdf_uses_local_ocr() {
+    if !file_conversion_4llm::ocr_engine_available() {
+        eprintln!("skipping OCR test: no Windows OCR language pack is installed");
+        return;
+    }
+
+    let root = TempRoot::new("ocr");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("scanned.pdf");
+    let bytes = fs::read(fixture).unwrap();
+    let source = root.file("scan-ocr.pdf", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pdf-ocr",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("## Page 1 (OCR)"), "{content}");
+    assert!(content.contains("12345"), "{content}");
+    assert!(content.to_uppercase().contains("SCAN"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|item| item.code == "OCR_APPLIED"),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|item| item.code == "OCR_UNAVAILABLE"),
+        "{:?}",
+        manifest.warnings
+    );
 }
 
 #[test]
