@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   describeIpcError,
   installedOcrPacks,
@@ -44,6 +45,9 @@ const ocrLanguage = ref<OcrLanguage | "">("");
 const ocrPacks = ref<OcrPack[]>([]);
 const ocrPacksLoading = ref(true);
 const ocrPacksError = ref("");
+const dropZone = ref<HTMLElement | null>(null);
+const dropActive = ref(false);
+const dropNotice = ref("");
 const {
   taskId,
   status,
@@ -164,6 +168,43 @@ function baseName(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+function isSupportedFile(path: string): boolean {
+  const name = baseName(path).toLowerCase();
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && SUPPORTED_EXTENSIONS.includes(name.slice(dot + 1));
+}
+
+function addPaths(paths: string[]) {
+  for (const path of paths) {
+    if (!sources.value.includes(path)) {
+      sources.value.push(path);
+    }
+  }
+}
+
+/// The native drop position is in physical pixels; the DOM rect is in CSS pixels.
+function dropInside(position: { x: number; y: number }): boolean {
+  const zone = dropZone.value;
+  if (!zone) {
+    return false;
+  }
+  const scale = window.devicePixelRatio || 1;
+  const x = position.x / scale;
+  const y = position.y / scale;
+  const rect = zone.getBoundingClientRect();
+  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
+
+function addDropped(paths: string[]) {
+  const supported = paths.filter(isSupportedFile);
+  const skipped = paths.length - supported.length;
+  dropNotice.value =
+    skipped > 0
+      ? `${skipped} file dilewati karena formatnya tidak didukung atau berupa folder.`
+      : "";
+  addPaths(supported);
+}
+
 async function reveal(file: FileOutcome) {
   if (!file.artifact) {
     return;
@@ -190,13 +231,10 @@ async function chooseFolder() {
 
 async function addFiles() {
   errorText.value = "";
+  dropNotice.value = "";
   try {
     const selected = await pickFiles("Pilih file untuk dikonversi", SUPPORTED_EXTENSIONS);
-    for (const path of selected) {
-      if (!sources.value.includes(path)) {
-        sources.value.push(path);
-      }
-    }
+    addPaths(selected);
   } catch (error) {
     errorText.value = describeIpcError(error);
   }
@@ -230,7 +268,47 @@ async function loadOcrPacks() {
   }
 }
 
-onMounted(loadOcrPacks);
+let stopDragDrop: (() => void) | null = null;
+let unmounted = false;
+
+async function listenForDrops() {
+  try {
+    const stop = await getCurrentWebview().onDragDropEvent((event) => {
+      const payload = event.payload;
+      if (payload.type === "leave") {
+        dropActive.value = false;
+        return;
+      }
+
+      const inside = dropInside(payload.position);
+      if (payload.type === "drop") {
+        dropActive.value = false;
+        if (inside && !busy.value) {
+          addDropped(payload.paths);
+        }
+        return;
+      }
+      dropActive.value = inside && !busy.value;
+    });
+    if (unmounted) {
+      stop();
+    } else {
+      stopDragDrop = stop;
+    }
+  } catch {
+    // The file picker still works when drag and drop is unavailable.
+  }
+}
+
+onMounted(() => {
+  void loadOcrPacks();
+  void listenForDrops();
+});
+
+onUnmounted(() => {
+  unmounted = true;
+  stopDragDrop?.();
+});
 
 async function run() {
   if (hasPdfSources.value && !ocrLanguage.value) {
@@ -251,6 +329,20 @@ async function run() {
     <p class="panel-note">
       Pilih file TXT, Markdown, SQL, HTML, PDF, DOC, DOCX, PPTX, RTF, ODT, CSV, JSON, XML, XLSX, atau XLS. Setiap file menjadi satu paket di folder
       output. File sumber tidak diubah, dan paket lama tidak ditimpa. OCR hanya dipakai untuk halaman PDF tanpa teks.
+    </p>
+
+    <div
+      ref="dropZone"
+      class="drop-zone"
+      :class="{ 'drop-zone-active': dropActive }"
+      role="region"
+      aria-label="Area tarik dan lepas file"
+    >
+      <span class="drop-zone-title">Tarik file ke sini</span>
+      <span>Atau pakai tombol Tambah file.</span>
+    </div>
+    <p v-if="dropNotice" class="panel-note warning-text" aria-live="polite">
+      {{ dropNotice }}
     </p>
 
     <div class="field">

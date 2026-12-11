@@ -164,6 +164,31 @@ code {
   color: #5b6773;
 }
 
+.drop-zone {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 12px;
+  padding: 14px;
+  text-align: center;
+  font-size: 13px;
+  color: #5b6773;
+  background: #f8fafc;
+  border: 2px dashed #cfd6dd;
+  border-radius: 10px;
+}
+
+.drop-zone-active {
+  color: #1c3d6e;
+  background: #eaf1fd;
+  border-color: #2563b8;
+}
+
+.drop-zone-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
 .field {
   display: flex;
   gap: 10px;
