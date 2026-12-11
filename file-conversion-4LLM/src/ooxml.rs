@@ -156,6 +156,16 @@ pub(crate) fn resolve_target(part: &str, target: &str) -> Option<String> {
 
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "bmp", "svg", "webp", "tif", "tiff"];
 
+/// What happened to one media reference.
+pub(crate) enum MediaOutcome {
+    /// The image was copied and has this output path.
+    Added(String),
+    /// The referenced part is not in the package.
+    Missing,
+    /// The part exists but its file type is not copied.
+    UnsupportedType,
+}
+
 /// Collect images from an Office package under `images/`.
 #[derive(Default)]
 pub(crate) struct MediaStore {
@@ -167,14 +177,14 @@ pub(crate) struct MediaStore {
 }
 
 impl MediaStore {
-    /// Copy one image part. Returns its relative output path.
+    /// Copy one image part and report the outcome.
     pub(crate) fn add(
         &mut self,
         zip: &mut ZipArchive<Cursor<&[u8]>>,
         part: &str,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<MediaOutcome, String> {
         if let Some(path) = self.by_part.get(part) {
-            return Ok(Some(path.clone()));
+            return Ok(MediaOutcome::Added(path.clone()));
         }
 
         let extension = part
@@ -183,12 +193,11 @@ impl MediaStore {
             .unwrap_or_default();
         if !IMAGE_EXTENSIONS.contains(&extension.as_str()) {
             self.skipped += 1;
-            return Ok(None);
+            return Ok(MediaOutcome::UnsupportedType);
         }
 
         let Some(bytes) = part_bytes(zip, part, MAX_MEDIA_PART)? else {
-            self.skipped += 1;
-            return Ok(None);
+            return Ok(MediaOutcome::Missing);
         };
 
         let stem = part
@@ -214,7 +223,7 @@ impl MediaStore {
         });
         self.copied += 1;
         self.by_part.insert(part.to_string(), path.clone());
-        Ok(Some(path))
+        Ok(MediaOutcome::Added(path))
     }
 }
 

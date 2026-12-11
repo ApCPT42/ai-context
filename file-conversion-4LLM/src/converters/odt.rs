@@ -4,7 +4,7 @@ use zip::ZipArchive;
 
 use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
 use crate::error::ConvertError;
-use crate::ooxml::{self, MediaStore};
+use crate::ooxml::{self, MediaOutcome, MediaStore};
 use crate::xmltree::{self, Element, Node};
 
 /// Largest number of rows or columns written for one ODT table.
@@ -382,11 +382,12 @@ impl Renderer {
             return Ok(None);
         };
         match self.media.add(zip, &part).map_err(|error| invalid(&error))? {
-            Some(path) => Ok(Some(path)),
-            None => {
+            MediaOutcome::Added(path) => Ok(Some(path)),
+            MediaOutcome::Missing => {
                 self.missing_images += 1;
                 Ok(None)
             }
+            MediaOutcome::UnsupportedType => Ok(None),
         }
     }
 }

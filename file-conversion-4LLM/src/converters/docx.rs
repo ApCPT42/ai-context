@@ -5,7 +5,7 @@ use zip::ZipArchive;
 
 use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
 use crate::error::ConvertError;
-use crate::ooxml::{self, MediaStore};
+use crate::ooxml::{self, MediaOutcome, MediaStore};
 use crate::xmltree::{self, Element, Node};
 
 /// Convert one DOCX document into Markdown, tables, and images.
@@ -435,15 +435,16 @@ impl Renderer {
                 .rels
                 .get(&id)
                 .and_then(|rel| ooxml::resolve_target("word/document.xml", &rel.target));
-            let path = match target {
+            let outcome = match target {
                 Some(part) => self.media.add(zip, &part).map_err(|error| invalid(&error))?,
-                None => None,
+                None => MediaOutcome::Missing,
             };
-            match path {
-                Some(path) => {
+            match outcome {
+                MediaOutcome::Added(path) => {
                     out.push_str(&format!("![{}]({path})", alt.trim()));
                 }
-                None => self.missing_images += 1,
+                MediaOutcome::Missing => self.missing_images += 1,
+                MediaOutcome::UnsupportedType => {}
             }
         } else if let Some(target) = link {
             found_image = true;

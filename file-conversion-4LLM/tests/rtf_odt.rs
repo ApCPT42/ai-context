@@ -195,6 +195,103 @@ fn converts_odt_headings_lists_tables_and_images() {
 }
 
 #[test]
+fn rtf_list_numbering_is_reported() {
+    let root = TempRoot::new("rtf-list");
+    let output = root.output();
+    let source = root.file("daftar.rtf", br"{\rtf1\ansi\pard\ls1\ilvl0 Butir satu\par}");
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-rtf-list",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(content, "Butir satu\n");
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "LIST_NUMBERING_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+fn odt_with_image(href: &str, include_part: bool) -> Vec<u8> {
+    let content = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:xlink="http://www.w3.org/1999/xlink">
+<office:body><office:text>
+  <text:p>Halo</text:p>
+  <text:p><draw:frame><draw:image xlink:href="{href}" draw:name="grafik"/></draw:frame></text:p>
+</office:text></office:body>
+</office:document-content>"#
+    );
+
+    let mut parts: Vec<(&str, &[u8])> = vec![
+        ("mimetype", b"application/vnd.oasis.opendocument.text"),
+        ("content.xml", content.as_bytes()),
+    ];
+    if include_part {
+        parts.push(("Pictures/grafik.bin", b"raw-media"));
+    }
+    package_bytes(&parts)
+}
+
+#[test]
+fn odt_unsupported_media_is_not_reported_as_missing() {
+    let root = TempRoot::new("odt-media");
+    let output = root.output();
+    let source = root.file("media.odt", &odt_with_image("Pictures/grafik.bin", true));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-odt-media",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(!content.contains("!["), "{content}");
+    let manifest = read_manifest(&outcome.package_dir);
+    let codes: Vec<&str> = manifest
+        .warnings
+        .iter()
+        .map(|warning| warning.code.as_str())
+        .collect();
+    assert_eq!(codes, ["MEDIA_TYPE_SKIPPED"]);
+}
+
+#[test]
+fn odt_missing_image_is_reported_once() {
+    let root = TempRoot::new("odt-missing");
+    let output = root.output();
+    let source = root.file("missing.odt", &odt_with_image("Pictures/gone.png", false));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-odt-missing",
+    ))
+    .unwrap();
+
+    let manifest = read_manifest(&outcome.package_dir);
+    let codes: Vec<&str> = manifest
+        .warnings
+        .iter()
+        .map(|warning| warning.code.as_str())
+        .collect();
+    assert_eq!(codes, ["IMAGE_NOT_EXTRACTED"]);
+}
+
+#[test]
 fn broken_rtf_and_odt_leave_no_package() {
     let root = TempRoot::new("broken");
     let output = root.output();

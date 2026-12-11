@@ -6,7 +6,7 @@ use crate::error::ConvertError;
 /// The reader keeps text, paragraph breaks, tabs, headings (`\outlinelevel`),
 /// and Unicode escapes. Font tables, styles, images, objects, headers,
 /// footers, comments, and list numbering are not extracted; images, tables,
-/// objects, and notes produce an explicit warning.
+/// objects, notes, and lost list numbering produce an explicit warning.
 pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     let parsed = Parser::new(bytes).run()?;
 
@@ -24,6 +24,12 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         warnings.push(warning(
             "TABLES_FLATTENED",
             "The RTF has tables. Cell text is kept with ` | ` separators, but row structure and header rows are not marked.",
+        ));
+    }
+    if parsed.lists {
+        warnings.push(warning(
+            "LIST_NUMBERING_NOT_EXTRACTED",
+            "List numbering was not kept; list items were written as plain paragraphs.",
         ));
     }
     if parsed.objects > 0 {
@@ -91,6 +97,7 @@ struct Parsed {
     tables: usize,
     objects: usize,
     notes: usize,
+    lists: bool,
     codepage: Option<u32>,
 }
 
@@ -115,6 +122,7 @@ struct Parser<'a> {
     tables: usize,
     objects: usize,
     notes: usize,
+    lists: bool,
     codepage: Option<u32>,
 }
 
@@ -136,6 +144,7 @@ impl<'a> Parser<'a> {
             tables: 0,
             objects: 0,
             notes: 0,
+            lists: false,
             codepage: None,
         }
     }
@@ -188,6 +197,7 @@ impl<'a> Parser<'a> {
             tables: self.tables,
             objects: self.objects,
             notes: self.notes,
+            lists: self.lists,
             codepage: self.codepage,
         })
     }
@@ -360,6 +370,7 @@ impl<'a> Parser<'a> {
                 self.mark_group_skipped();
             }
             "trowd" => self.tables += 1,
+            "ls" | "ilvl" => self.lists = true,
             "cell" => self.push_str(" | "),
             "row" => self.end_paragraph(),
             "bin" => {
@@ -514,6 +525,22 @@ Baris\line dua\par
             .collect();
         assert!(codes.contains(&"IMAGES_NOT_EXTRACTED"), "{codes:?}");
         assert!(codes.contains(&"TABLES_FLATTENED"), "{codes:?}");
+    }
+
+    #[test]
+    fn reports_lost_list_numbering() {
+        let rtf = br"{\rtf1\ansi\pard\ls1\ilvl0 Butir satu\par}";
+        let converted = convert(rtf).unwrap();
+        let content = String::from_utf8(converted.files[0].bytes.clone()).unwrap();
+        assert_eq!(content, "Butir satu\n");
+        assert!(
+            converted
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "LIST_NUMBERING_NOT_EXTRACTED"),
+            "{:?}",
+            converted.warnings
+        );
     }
 
     #[test]

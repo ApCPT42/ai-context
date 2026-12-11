@@ -5,7 +5,7 @@ use zip::ZipArchive;
 
 use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
 use crate::error::ConvertError;
-use crate::ooxml::{self, MediaStore};
+use crate::ooxml::{self, MediaOutcome, MediaStore};
 use crate::xmltree::{self, Element, Node};
 
 /// Convert one PPTX presentation into Markdown per slide, tables, and images.
@@ -347,13 +347,16 @@ impl Renderer {
             let target = rels
                 .get(&id)
                 .and_then(|rel| ooxml::resolve_target(part, &rel.target));
-            let path = match target {
+            let outcome = match target {
                 Some(image_part) => self.media.add(zip, &image_part).map_err(|error| invalid(&error))?,
-                None => None,
+                None => MediaOutcome::Missing,
             };
-            match path {
-                Some(path) => slide.blocks.push(format!("![{}]({path})", alt.trim())),
-                None => self.missing_images += 1,
+            match outcome {
+                MediaOutcome::Added(path) => {
+                    slide.blocks.push(format!("![{}]({path})", alt.trim()))
+                }
+                MediaOutcome::Missing => self.missing_images += 1,
+                MediaOutcome::UnsupportedType => {}
             }
         } else if link.is_some_and(|target| {
             !(target.starts_with("http://") || target.starts_with("https://"))
@@ -465,16 +468,20 @@ fn walk_paragraph(
                         let target = rels
                             .get(&id)
                             .and_then(|rel| ooxml::resolve_target(part, &rel.target));
-                        if let Some(image_part) = target {
-                            if let Some(path) = media
-                                .add(zip, &image_part)
-                                .map_err(|error| invalid(&error))?
-                            {
+                        let outcome = match target {
+                            Some(image_part) => {
+                                media.add(zip, &image_part).map_err(|error| invalid(&error))?
+                            }
+                            None => MediaOutcome::Missing,
+                        };
+                        match outcome {
+                            MediaOutcome::Added(path) => {
                                 out.push_str(&format!("![]({path})"));
                                 continue;
                             }
+                            MediaOutcome::Missing => *missing_images += 1,
+                            MediaOutcome::UnsupportedType => {}
                         }
-                        *missing_images += 1;
                     }
                 }
                 _ => walk_paragraph(zip, part, rels, child, out, media, missing_images)?,
