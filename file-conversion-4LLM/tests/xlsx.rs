@@ -123,6 +123,35 @@ const STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </cellXfs>
 </styleSheet>"#;
 
+const BUILTIN_STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<fonts count="1"><font/></fonts>
+<fills count="1"><fill/></fills>
+<borders count="1"><border/></borders>
+<cellStyleXfs count="1"><xf numFmtId="0"/></cellStyleXfs>
+<cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="7"/><xf numFmtId="46"/></cellXfs>
+</styleSheet>"#;
+
+const BUILTIN_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>HARGA</t></is></c><c r="B1" t="inlineStr"><is><t>WAKTU</t></is></c></row>
+<row r="2"><c r="A2" s="1"><v>125000.5</v></c><c r="B2" s="2"><v>0.5</v></c></row>
+</sheetData>
+</worksheet>"#;
+
+fn builtin_format_workbook() -> Vec<u8> {
+    let workbook = workbook_xml(r#"<sheet name="Builtin" sheetId="1" r:id="rId1"/>"#);
+    let rels = workbook_rels(1);
+    xlsx(&[
+        ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/styles.xml", BUILTIN_STYLES.as_bytes()),
+        ("xl/worksheets/sheet1.xml", BUILTIN_SHEET.as_bytes()),
+    ])
+}
+
 const SHEET_ONE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <dimension ref="A1:C5"/>
@@ -348,6 +377,31 @@ fn xlsx_extracts_images_and_chart_references() {
         .collect();
     assert!(codes.contains(&"CHART_RENDER_UNAVAILABLE"));
     assert_eq!(outcome.manifest.status, Status::Partial);
+}
+
+#[test]
+fn xlsx_applies_builtin_currency_and_time_formats() {
+    let root = TempRoot::new("builtin-formats");
+    let output = root.output();
+    let source = root.file("format.xlsx", &builtin_format_workbook());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xlsx-format",
+    ))
+    .unwrap();
+
+    let table = fs::read_to_string(outcome.package_dir.join("tables/Builtin.csv")).unwrap();
+    assert_eq!(table, "HARGA,WAKTU\n\"$125,000.50\",12:00:00\n");
+    assert_eq!(outcome.manifest.status, Status::Success);
+    assert!(
+        outcome
+            .manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "NUMBER_FORMAT_NOT_APPLIED")
+    );
 }
 
 #[test]

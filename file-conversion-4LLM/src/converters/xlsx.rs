@@ -19,15 +19,17 @@ const MAX_SHEET_COLUMNS: u32 = 512;
 const MAX_CACHED_POINTS: usize = 10_000;
 
 const BUILTIN_FORMATS: &[&str] = &[
+    // 0-8
     "General",
     "0",
     "0.00",
     "#,##0",
     "#,##0.00",
-    "0%",
-    "0.00%",
-    "0.00E+00",
-    "General",
+    "\"$\"#,##0_);(\"$\"#,##0)",
+    "\"$\"#,##0_);[Red](\"$\"#,##0)",
+    "\"$\"#,##0.00_);(\"$\"#,##0.00)",
+    "\"$\"#,##0.00_);[Red](\"$\"#,##0.00)",
+    // 9-22
     "0%",
     "0.00%",
     "0.00E+00",
@@ -42,6 +44,7 @@ const BUILTIN_FORMATS: &[&str] = &[
     "h:mm",
     "h:mm:ss",
     "m/d/yy h:mm",
+    // 23-36 reserved
     "General",
     "General",
     "General",
@@ -56,11 +59,16 @@ const BUILTIN_FORMATS: &[&str] = &[
     "General",
     "General",
     "General",
-    "General",
+    // 37-44
     "#,##0 ;(#,##0)",
     "#,##0 ;[Red](#,##0)",
     "#,##0.00;(#,##0.00)",
     "#,##0.00;[Red](#,##0.00)",
+    "_(* #,##0_);_(* \\(#,##0\\);_(* \"-\"_);_(@_)",
+    "_(\"$\"* #,##0_);_(\"$\"* \\(#,##0\\);_(\"$\"* \"-\"_);_(@_)",
+    "_(* #,##0.00_);_(* \\(#,##0.00\\);_(* \"-\"??_);_(@_)",
+    "_(\"$\"* #,##0.00_);_(\"$\"* \\(#,##0.00\\);_(\"$\"* \"-\"??_);_(@_)",
+    // 45-49
     "mm:ss",
     "[h]:mm:ss",
     "mmss.0",
@@ -1319,6 +1327,18 @@ fn display_number(raw: &str, format: &str, date1904: bool) -> (String, bool) {
         );
     }
 
+    if let Some((min_int, decimals, thousands)) = currency_pattern(format) {
+        let body = formatted_number(value.abs(), min_int, decimals, thousands);
+        let out = if value < 0.0 && format.contains(';') {
+            format!("(${body})")
+        } else if value < 0.0 {
+            format!("-${body}")
+        } else {
+            format!("${body}")
+        };
+        return (out, true);
+    }
+
     let Some((min_int, decimals, thousands, exact)) = numeric_pattern(&cleaned) else {
         return (raw.to_string(), false);
     };
@@ -1329,12 +1349,38 @@ fn display_number(raw: &str, format: &str, date1904: bool) -> (String, bool) {
         return (raw.to_string(), true);
     }
 
-    let text = format!("{value:.prec$}", prec = decimals);
-    let (sign, body) = match text.strip_prefix('-') {
-        Some(rest) => ("-", rest.to_string()),
-        None => ("", text),
+    let text = formatted_number(value, min_int, decimals, thousands);
+    let out = if value < 0.0 {
+        format!("-{text}")
+    } else {
+        text
     };
-    let mut parts = body.splitn(2, '.');
+    (out, true)
+}
+
+/// Read a plain number pattern from the positive section of a currency
+/// format such as `"$"#,##0.00_);("$"#,##0.00)`.
+fn currency_pattern(format: &str) -> Option<(usize, usize, bool)> {
+    if !format.contains('$') {
+        return None;
+    }
+    let section = format.split(';').next().unwrap_or(format);
+    let mut pattern = String::new();
+    for character in section.chars() {
+        if matches!(character, '#' | '0' | '?' | '.' | ',') {
+            pattern.push(character);
+        }
+    }
+    let (min_int, decimals, thousands, exact) = numeric_pattern(&pattern)?;
+    if !exact {
+        return None;
+    }
+    Some((min_int, decimals, thousands))
+}
+
+fn formatted_number(value: f64, min_int: usize, decimals: usize, thousands: bool) -> String {
+    let text = format!("{:.prec$}", value.abs(), prec = decimals);
+    let mut parts = text.splitn(2, '.');
     let mut integer = parts.next().unwrap_or_default().to_string();
     let fraction = parts.next().unwrap_or_default();
     if integer.len() < min_int {
@@ -1343,12 +1389,12 @@ fn display_number(raw: &str, format: &str, date1904: bool) -> (String, bool) {
     if thousands {
         integer = group_thousands(&integer);
     }
-    let mut out = format!("{sign}{integer}");
+    let mut out = integer;
     if decimals > 0 {
         out.push('.');
         out.push_str(fraction);
     }
-    (out, true)
+    out
 }
 
 fn strip_format_literals(format: &str) -> String {
@@ -1485,13 +1531,13 @@ fn format_serial(value: f64, date1904: bool, format: &str) -> Option<String> {
         days_from_civil(1899, 12, 31)
     };
     let (year, month, day) = civil_from_days(base + days);
-    if !(1900..=9999).contains(&year) {
-        return None;
-    }
-
     let lower = format.to_ascii_lowercase();
     let has_date = lower.contains('y') || lower.contains('d');
     let has_time = lower.contains('h') || lower.contains('s');
+    // A time-only value sits on its system's base date (1899 or 1904).
+    if has_date && !(1900..=9999).contains(&year) {
+        return None;
+    }
     let hour = seconds / 3_600;
     let minute = (seconds % 3_600) / 60;
     let second = seconds % 60;
@@ -1825,6 +1871,37 @@ mod tests {
         assert_eq!(display_number("45292", "yyyy-mm-dd", false).0, "2024-01-01");
         assert_eq!(display_number("0.125", "0.00%", false).0, "12.50%");
         assert_eq!(display_number("2", "General", false).0, "2");
+    }
+
+    #[test]
+    fn builtin_table_matches_ecma_ids() {
+        assert!(builtin_format(5).contains('$'));
+        assert!(builtin_format(8).contains('$'));
+        assert_eq!(builtin_format(9), "0%");
+        assert_eq!(builtin_format(10), "0.00%");
+        assert_eq!(builtin_format(11), "0.00E+00");
+        assert_eq!(builtin_format(41), "_(* #,##0_);_(* \\(#,##0\\);_(* \"-\"_);_(@_)");
+        assert_eq!(builtin_format(45), "mm:ss");
+        assert_eq!(builtin_format(46), "[h]:mm:ss");
+        assert_eq!(builtin_format(47), "mmss.0");
+        assert_eq!(builtin_format(48), "##0.0E+0");
+        assert_eq!(builtin_format(49), "@");
+    }
+
+    #[test]
+    fn applies_builtin_currency_and_time_formats() {
+        assert_eq!(
+            display_number("125000.5", builtin_format(7), false).0,
+            "$125,000.50"
+        );
+        assert_eq!(
+            display_number("-125000.5", builtin_format(7), false).0,
+            "($125,000.50)"
+        );
+        assert_eq!(
+            display_number("0.5", builtin_format(46), false).0,
+            "12:00:00"
+        );
     }
 
     #[test]
