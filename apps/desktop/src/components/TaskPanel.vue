@@ -16,6 +16,8 @@ const SUPPORTED_EXTENSIONS = [
   "docx",
   "pptx",
   "xlsx",
+  "rtf",
+  "odt",
 ];
 
 const outputDir = ref("");
@@ -152,7 +154,7 @@ async function run() {
   <div class="panel">
     <h2>Konversi file</h2>
     <p class="panel-note">
-      Pilih file TXT, Markdown, HTML, PDF, DOCX, PPTX, CSV, JSON, XML, atau XLSX. Setiap file menjadi satu paket di folder
+      Pilih file TXT, Markdown, HTML, PDF, DOCX, PPTX, RTF, ODT, CSV, JSON, XML, atau XLSX. Setiap file menjadi satu paket di folder
       output. File sumber tidak diubah, dan paket lama tidak ditimpa.
     </p>
 

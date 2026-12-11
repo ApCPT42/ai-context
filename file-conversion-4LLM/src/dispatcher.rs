@@ -104,6 +104,8 @@ pub fn convert(request: &ConvertRequest) -> Result<ConversionOutcome, ConvertErr
         Format::Docx => converters::docx::convert(&bytes)?,
         Format::Pptx => converters::pptx::convert(&bytes)?,
         Format::Pdf => converters::pdf::convert(&bytes)?,
+        Format::Rtf => converters::rtf::convert(&bytes)?,
+        Format::Odt => converters::odt::convert(&bytes)?,
         Format::Txt | Format::Md | Format::Csv | Format::Json | Format::Xml | Format::Html => {
             let text = crate::text::decode(&bytes, &request.source)?;
             let mut converted = converters::convert(detection.format, &source_stem, &text)?;

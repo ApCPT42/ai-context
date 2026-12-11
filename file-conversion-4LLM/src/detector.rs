@@ -22,6 +22,8 @@ pub enum Format {
     Docx,
     Pptx,
     Xlsx,
+    Rtf,
+    Odt,
 }
 
 impl Format {
@@ -38,6 +40,8 @@ impl Format {
             Self::Docx => "docx",
             Self::Pptx => "pptx",
             Self::Xlsx => "xlsx",
+            Self::Rtf => "rtf",
+            Self::Odt => "odt",
         }
     }
 }
@@ -52,9 +56,9 @@ pub struct Detection {
 /// Check that the path is a supported input and pick its format.
 ///
 /// Detection uses the extension first, then the file head. Known binary
-/// signatures and NUL bytes are rejected. Office files are ZIP archives, so
-/// their ZIP signature is allowed and the package parts are checked during
-/// conversion.
+/// signatures and NUL bytes are rejected. Office files and ODT are ZIP
+/// archives, so their ZIP signature is allowed and the package parts are
+/// checked during conversion.
 pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
@@ -89,6 +93,8 @@ pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
         "docx" => Format::Docx,
         "pptx" => Format::Pptx,
         "xlsx" => Format::Xlsx,
+        "rtf" => Format::Rtf,
+        "odt" => Format::Odt,
         _ => {
             return Err(ConvertError::UnsupportedFormat { extension });
         }
@@ -99,7 +105,7 @@ pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
         // Office packages are ZIP archives; PDF is a PDF file. Other binary
         // signatures still fail, even when the extension claims otherwise.
         let allowed = match format {
-            Format::Xlsx | Format::Docx | Format::Pptx => kind.contains("ZIP"),
+            Format::Xlsx | Format::Docx | Format::Pptx | Format::Odt => kind.contains("ZIP"),
             Format::Pdf => kind.contains("PDF"),
             _ => false,
         };

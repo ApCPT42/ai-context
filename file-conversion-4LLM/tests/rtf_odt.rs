@@ -1,0 +1,241 @@
+use std::fs;
+use std::io::{Cursor, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use file_conversion_4llm::{
+    ConvertError, ConvertRequest, Format, Manifest, Status, convert, detect_file,
+};
+
+struct TempRoot {
+    path: PathBuf,
+}
+
+impl TempRoot {
+    fn new(tag: &str) -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "fc4llm-rtf-odt-{}-{tag}-{nanos}-{unique}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).unwrap();
+        Self { path }
+    }
+
+    fn output(&self) -> PathBuf {
+        let output = self.path.join("output folder");
+        fs::create_dir(&output).unwrap();
+        output
+    }
+
+    fn file(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.path.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+}
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn read_manifest(package: &Path) -> Manifest {
+    let text = fs::read_to_string(package.join("manifest.json")).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn package_bytes(parts: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored);
+    for (name, bytes) in parts {
+        writer.start_file(*name, options).unwrap();
+        writer.write_all(bytes).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+fn png() -> &'static [u8] {
+    b"\x89PNG\r\n\x1a\nfake-image-bytes"
+}
+
+fn rtf() -> &'static [u8] {
+    br"{\rtf1\ansi\ansicpg1252
+{\fonttbl{\f0 Arial;}}
+{\info{\title Hidden}}
+\pard\outlinelevel0 Laporan\par
+Halo \{dunia\} \u233?t\u233?\par
+Baris\line dua\par
+{\pict\pngblip 89504e47}\par
+}"
+}
+
+fn odt() -> Vec<u8> {
+    let content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:xlink="http://www.w3.org/1999/xlink">
+<office:body><office:text>
+  <text:h text:outline-level="1">Laporan</text:h>
+  <text:p>Halo <text:span>dunia</text:span> dan <text:a xlink:href="https://example.com/a">tautan</text:a>.<text:s text:c="2"/>Akhir</text:p>
+  <text:list><text:list-item><text:p>Butir satu</text:p></text:list-item></text:list>
+  <table:table>
+    <table:table-row>
+      <table:table-cell><text:p>Nama</text:p></table:table-cell>
+      <table:table-cell><text:p>Nilai</text:p></table:table-cell>
+    </table:table-row>
+    <table:table-row>
+      <table:table-cell><text:p>A</text:p></table:table-cell>
+      <table:table-cell><text:p>1</text:p></table:table-cell>
+    </table:table-row>
+  </table:table>
+  <text:p><draw:frame><draw:image xlink:href="Pictures/grafik.png" draw:name="grafik"/></draw:frame></text:p>
+</office:text></office:body>
+</office:document-content>"#;
+
+    package_bytes(&[
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.text",
+        ),
+        ("content.xml", content.as_bytes()),
+        ("Pictures/grafik.png", png()),
+    ])
+}
+
+#[test]
+fn detects_rtf_and_odt_files() {
+    let root = TempRoot::new("detect");
+    let rtf = root.file("catatan.rtf", rtf());
+    let odt = root.file("catatan.odt", &odt());
+    assert_eq!(detect_file(&rtf).unwrap().format, Format::Rtf);
+    assert_eq!(detect_file(&odt).unwrap().format, Format::Odt);
+}
+
+#[test]
+fn converts_rtf_text_headings_and_escapes() {
+    let root = TempRoot::new("rtf");
+    let output = root.output();
+    let bytes = rtf();
+    let source = root.file("catatan.rtf", bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-rtf",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        content,
+        "# Laporan\n\nHalo {dunia} été\n\nBaris\ndua\n"
+    );
+    assert!(!content.contains("Arial"), "{content}");
+    assert!(!content.contains("Hidden"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.source.format, "rtf");
+    assert_eq!(manifest.status, Status::Partial);
+    assert_eq!(manifest.warnings[0].code, "IMAGES_NOT_EXTRACTED");
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+}
+
+#[test]
+fn converts_odt_headings_lists_tables_and_images() {
+    let root = TempRoot::new("odt");
+    let output = root.output();
+    let bytes = odt();
+    let source = root.file("laporan.odt", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-odt",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("# Laporan"), "{content}");
+    assert!(content.contains("Halo dunia"), "{content}");
+    assert!(
+        content.contains("[tautan](https://example.com/a)"),
+        "{content}"
+    );
+    assert!(content.contains("- Butir satu"), "{content}");
+    assert!(content.contains("| Nama | Nilai |"), "{content}");
+    assert!(content.contains("| A | 1 |"), "{content}");
+    assert!(
+        content.contains("![grafik](images/grafik.png)"),
+        "{content}"
+    );
+    assert_eq!(
+        fs::read(outcome.package_dir.join("images/grafik.png")).unwrap(),
+        png()
+    );
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.source.format, "odt");
+    assert_eq!(manifest.status, Status::Success);
+    assert_eq!(manifest.artifacts[0].kind, "content");
+    assert_eq!(manifest.artifacts[1].kind, "image");
+    assert_eq!(manifest.artifacts[1].path, "images/grafik.png");
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+}
+
+#[test]
+fn broken_rtf_and_odt_leave_no_package() {
+    let root = TempRoot::new("broken");
+    let output = root.output();
+
+    let plain = root.file("plain.rtf", b"just text");
+    assert!(matches!(
+        convert(&ConvertRequest::new(
+            plain.as_path(),
+            output.as_path(),
+            "task-rtf-bad"
+        )),
+        Err(ConvertError::InvalidRtf { .. })
+    ));
+
+    let empty = package_bytes(&[("mimetype", b"application/vnd.oasis.opendocument.text")]);
+    let odt = root.file("empty.odt", &empty);
+    assert!(matches!(
+        convert(&ConvertRequest::new(
+            odt.as_path(),
+            output.as_path(),
+            "task-odt-bad"
+        )),
+        Err(ConvertError::InvalidOdt { .. })
+    ));
+
+    let sheet = package_bytes(&[
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.spreadsheet",
+        ),
+        ("content.xml", b"<office:document-content/>"),
+    ]);
+    let wrong = root.file("sheet.odt", &sheet);
+    assert!(matches!(
+        convert(&ConvertRequest::new(
+            wrong.as_path(),
+            output.as_path(),
+            "task-odt-sheet"
+        )),
+        Err(ConvertError::InvalidOdt { .. })
+    ));
+
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+}
