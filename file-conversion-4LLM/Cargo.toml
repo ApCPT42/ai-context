@@ -3,7 +3,7 @@ name = "file-conversion-4llm"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Local file conversion for LLM context (TXT, Markdown, CSV, JSON, XML, HTML, PDF, DOCX, PPTX, XLSX)"
+description = "Local file conversion for LLM context (TXT, Markdown, CSV, JSON, XML, HTML, PDF, DOCX, PPTX, XLSX, XLS)"
 publish = false
 
 [dependencies]
@@ -15,6 +15,7 @@ sha2 = "0.10"
 thiserror = "2"
 pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_latest", "thread_safe"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
+calamine = { version = "0.35", features = ["dates"] }
 
 [dev-dependencies]
 serde_json = "1"

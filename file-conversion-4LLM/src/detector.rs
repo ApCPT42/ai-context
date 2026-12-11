@@ -22,6 +22,7 @@ pub enum Format {
     Docx,
     Pptx,
     Xlsx,
+    Xls,
     Rtf,
     Odt,
 }
@@ -40,6 +41,7 @@ impl Format {
             Self::Docx => "docx",
             Self::Pptx => "pptx",
             Self::Xlsx => "xlsx",
+            Self::Xls => "xls",
             Self::Rtf => "rtf",
             Self::Odt => "odt",
         }
@@ -57,8 +59,8 @@ pub struct Detection {
 ///
 /// Detection uses the extension first, then the file head. Known binary
 /// signatures and NUL bytes are rejected. Office files and ODT are ZIP
-/// archives, so their ZIP signature is allowed and the package parts are
-/// checked during conversion.
+/// archives, and legacy XLS is a compound file, so those signatures are
+/// allowed and the contents are checked during conversion.
 pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
@@ -93,6 +95,7 @@ pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
         "docx" => Format::Docx,
         "pptx" => Format::Pptx,
         "xlsx" => Format::Xlsx,
+        "xls" => Format::Xls,
         "rtf" => Format::Rtf,
         "odt" => Format::Odt,
         _ => {
@@ -106,6 +109,7 @@ pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
         // signatures still fail, even when the extension claims otherwise.
         let allowed = match format {
             Format::Xlsx | Format::Docx | Format::Pptx | Format::Odt => kind.contains("ZIP"),
+            Format::Xls => kind.contains("legacy Office"),
             Format::Pdf => kind.contains("PDF"),
             _ => false,
         };

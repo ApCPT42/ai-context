@@ -11,6 +11,7 @@ pub(crate) mod pdf;
 pub(crate) mod pptx;
 pub(crate) mod rtf;
 pub(crate) mod text;
+pub(crate) mod xls;
 pub(crate) mod xlsx;
 pub(crate) mod xml;
 
@@ -38,11 +39,15 @@ pub(crate) fn convert(
         Format::Json => json::convert(source_stem, text),
         Format::Xml => xml::convert(source_stem, text),
         Format::Html => html::convert(source_stem, text),
-        Format::Xlsx | Format::Docx | Format::Pptx | Format::Pdf | Format::Rtf | Format::Odt => {
-            Err(ConvertError::UnsupportedFormat {
-                extension: format.as_str().to_string(),
-            })
-        }
+        Format::Xlsx
+        | Format::Xls
+        | Format::Docx
+        | Format::Pptx
+        | Format::Pdf
+        | Format::Rtf
+        | Format::Odt => Err(ConvertError::UnsupportedFormat {
+            extension: format.as_str().to_string(),
+        }),
     }
 }
 

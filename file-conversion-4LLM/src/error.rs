@@ -10,7 +10,7 @@ pub enum ConvertError {
     SourceNotFile { path: String },
 
     #[error(
-        "unsupported file type '.{extension}': supported types are .txt, .md, .markdown, .csv, .json, .xml, .html, .htm, .pdf, .docx, .pptx, .xlsx, .rtf, and .odt"
+        "unsupported file type '.{extension}': supported types are .txt, .md, .markdown, .csv, .json, .xml, .html, .htm, .pdf, .docx, .pptx, .xlsx, .xls, .rtf, and .odt"
     )]
     UnsupportedFormat { extension: String },
 
@@ -34,6 +34,9 @@ pub enum ConvertError {
 
     #[error("XLSX could not be read: {message}")]
     InvalidXlsx { message: String },
+
+    #[error("XLS could not be read: {message}")]
+    InvalidXls { message: String },
 
     #[error("DOCX could not be read: {message}")]
     InvalidDocx { message: String },
@@ -96,6 +99,7 @@ impl ConvertError {
             Self::InvalidXml { .. } => "invalid_xml",
             Self::UnsafeXml { .. } => "unsafe_xml",
             Self::InvalidXlsx { .. } => "invalid_xlsx",
+            Self::InvalidXls { .. } => "invalid_xls",
             Self::InvalidDocx { .. } => "invalid_docx",
             Self::InvalidPptx { .. } => "invalid_pptx",
             Self::InvalidPdf { .. } => "invalid_pdf",

@@ -2,8 +2,8 @@
 //!
 //! Converts UTF-8 or UTF-16 text files (`.txt`, `.md`, `.markdown`, `.csv`,
 //! `.json`, `.xml`, `.html`, `.htm`), `.pdf` files, `.docx` documents,
-//! `.pptx` presentations, `.xlsx` workbooks, `.rtf` documents, and `.odt`
-//! text documents into a deterministic package:
+//! `.pptx` presentations, `.xlsx` and `.xls` workbooks, `.rtf` documents,
+//! and `.odt` text documents into a deterministic package:
 //!
 //! ```text
 //! <output>/<source-stem>__<task-id>/
@@ -11,7 +11,7 @@
 //! ├── manifest.json
 //! ├── content.md          # narrative text; HTML, PDF, DOCX, PPTX, RTF, and ODT become Markdown
 //! ├── slides/             # one Markdown file per PPTX slide
-//! ├── tables/             # CSV, or a table from JSON/XML/XLSX sheets
+//! ├── tables/             # CSV, or a table from JSON/XML/XLSX/XLS sheets
 //! ├── metadata/           # JSON data, XML text, workbook inventory, formulas
 //! ├── images/             # images copied from DOCX, PPTX, or XLSX
 //! └── charts/             # chart data as JSON

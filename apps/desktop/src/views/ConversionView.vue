@@ -10,7 +10,7 @@ import TaskPanel from "../components/TaskPanel.vue";
     </header>
 
     <p class="notice">
-      Tahap ini mengonversi TXT, Markdown, HTML, PDF, DOCX, PPTX, RTF, ODT, CSV, JSON, XML, dan XLSX. Konversi berjalan lokal, dan
+      Tahap ini mengonversi TXT, Markdown, HTML, PDF, DOCX, PPTX, RTF, ODT, CSV, JSON, XML, XLSX, dan XLS. Konversi berjalan lokal, dan
       file sumber tidak diubah. Folder output boleh di mana saja, di drive mana pun. Satu file
       yang gagal tidak menghentikan file lain; setiap file mendapat status sukses, partial, atau
       gagal.
@@ -31,6 +31,7 @@ import TaskPanel from "../components/TaskPanel.vue";
         <li>JSON menjadi <code>metadata/data.json</code>, plus tabel bila isinya array objek datar</li>
         <li>XML menjadi <code>metadata/source.xml</code>, pohon elemen, dan tabel bila barisnya berulang</li>
         <li>XLSX menjadi CSV per sheet, plus metadata workbook, formula, gambar, dan data chart</li>
+        <li>XLS menjadi CSV per sheet dan metadata workbook; batas ekstraksi legacy diberi warning</li>
       </ul>
     </div>
 
