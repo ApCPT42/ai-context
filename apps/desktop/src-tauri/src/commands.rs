@@ -6,6 +6,11 @@ use crate::tasks::{self, TaskRegistry};
 use crate::types::{IpcError, TaskEvent, TaskKind, TaskRequest, TaskSnapshot};
 
 #[tauri::command]
+pub fn doc_engine_available() -> bool {
+    file_conversion_4llm::doc_engine_available()
+}
+
+#[tauri::command]
 pub fn start_task(
     state: State<'_, TaskRegistry>,
     request: TaskRequest,

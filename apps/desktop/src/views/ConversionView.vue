@@ -1,5 +1,17 @@
 <script setup lang="ts">
+import { onMounted, ref } from "vue";
 import TaskPanel from "../components/TaskPanel.vue";
+import { docEngineAvailable } from "../services/ipc";
+
+const docEngineMissing = ref(false);
+
+onMounted(async () => {
+  try {
+    docEngineMissing.value = !(await docEngineAvailable());
+  } catch {
+    docEngineMissing.value = false;
+  }
+});
 </script>
 
 <template>
@@ -14,6 +26,11 @@ import TaskPanel from "../components/TaskPanel.vue";
       file sumber tidak diubah. Folder output boleh di mana saja, di drive mana pun. Satu file
       yang gagal tidak menghentikan file lain; setiap file mendapat status sukses, partial, atau
       gagal.
+    </p>
+
+    <p v-if="docEngineMissing" class="notice engine-missing">
+      LibreOffice tidak ditemukan. File <code>.doc</code> tidak dapat dikonversi. Instal LibreOffice,
+      atau simpan file sebagai <code>.docx</code>.
     </p>
 
     <TaskPanel />

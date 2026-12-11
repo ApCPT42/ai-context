@@ -10,6 +10,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(tasks::TaskRegistry::default())
         .invoke_handler(tauri::generate_handler![
+            commands::doc_engine_available,
             commands::start_task,
             commands::cancel_task,
             commands::get_task,

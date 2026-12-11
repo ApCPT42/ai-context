@@ -20,6 +20,8 @@
 //! The source file is never modified. A package is written in a staging
 //! folder inside the output folder and published with one rename, so a
 //! failed conversion leaves no half-written package.
+//!
+//! Legacy `.doc` files need a local LibreOffice installation.
 
 mod converters;
 mod detector;
@@ -37,3 +39,8 @@ pub use error::ConvertError;
 pub use manifest::{
     Artifact, EngineInfo, Manifest, Mode, SourceInfo, Status, Warning, sha256_hex,
 };
+
+/// True when a local LibreOffice install can convert legacy `.doc` files.
+pub fn doc_engine_available() -> bool {
+    converters::doc::engine_available()
+}

@@ -47,6 +47,9 @@ pub enum ConvertError {
     #[error("legacy DOC engine is not available: {message}")]
     DocEngineMissing { message: String },
 
+    #[error("legacy DOC conversion timed out after {seconds} seconds; the file was not converted")]
+    DocEngineTimeout { seconds: u64 },
+
     #[error("PPTX could not be read: {message}")]
     InvalidPptx { message: String },
 
@@ -109,6 +112,7 @@ impl ConvertError {
             Self::InvalidDocx { .. } => "invalid_docx",
             Self::InvalidDoc { .. } => "invalid_doc",
             Self::DocEngineMissing { .. } => "doc_engine_missing",
+            Self::DocEngineTimeout { .. } => "doc_engine_timeout",
             Self::InvalidPptx { .. } => "invalid_pptx",
             Self::InvalidPdf { .. } => "invalid_pdf",
             Self::PdfEngineMissing { .. } => "pdf_engine_missing",

@@ -1,15 +1,19 @@
 use std::env;
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crate::converters::{Converted, warning};
 use crate::error::ConvertError;
 
 /// LibreOffice is not safe to run more than once against one user profile.
 static ENGINE_LOCK: Mutex<()> = Mutex::new(());
+/// Stop a stuck LibreOffice process after this limit.
+const ENGINE_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Convert one legacy DOC document by asking LibreOffice for a DOCX copy.
 pub(crate) fn convert(source: &Path) -> Result<Converted, ConvertError> {
@@ -28,10 +32,15 @@ pub(crate) fn convert(source: &Path) -> Result<Converted, ConvertError> {
     let output_dir = work.path.join("out");
     fs::create_dir(&output_dir).map_err(|error| ConvertError::io(&output_dir, error))?;
 
+    let stdout_path = work.path.join("stdout.txt");
+    let stderr_path = work.path.join("stderr.txt");
+    let stdout = File::create(&stdout_path).map_err(|error| ConvertError::io(&stdout_path, error))?;
+    let stderr = File::create(&stderr_path).map_err(|error| ConvertError::io(&stderr_path, error))?;
+
     let _guard = ENGINE_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let output = Command::new(&engine)
+    let mut child = Command::new(&engine)
         .args([
             "--headless",
             "--norestore",
@@ -46,7 +55,9 @@ pub(crate) fn convert(source: &Path) -> Result<Converted, ConvertError> {
         .arg(&source)
         .current_dir(&work.path)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr))
+        .spawn()
         .map_err(|error| ConvertError::DocEngineMissing {
             message: format!(
                 "could not start LibreOffice at {}: {error}",
@@ -54,18 +65,28 @@ pub(crate) fn convert(source: &Path) -> Result<Converted, ConvertError> {
             ),
         })?;
 
-    if !output.status.success() {
-        return Err(invalid(&format!(
-            "LibreOffice failed with status {}: {}",
-            output.status,
-            messages(&output.stdout, &output.stderr)
-        )));
+    match wait_with_timeout(&mut child, ENGINE_TIMEOUT)
+        .map_err(|error| invalid(&format!("could not wait for LibreOffice: {error}")))?
+    {
+        WaitOutcome::Finished(status) if status.success() => {}
+        WaitOutcome::Finished(status) => {
+            return Err(invalid(&format!(
+                "LibreOffice failed with status {}: {}",
+                status,
+                read_messages(&stdout_path, &stderr_path)
+            )));
+        }
+        WaitOutcome::TimedOut => {
+            return Err(ConvertError::DocEngineTimeout {
+                seconds: ENGINE_TIMEOUT.as_secs(),
+            });
+        }
     }
 
     let docx_path = find_docx(&output_dir).ok_or_else(|| {
         invalid(&format!(
             "LibreOffice did not write a DOCX file: {}",
-            messages(&output.stdout, &output.stderr)
+            read_messages(&stdout_path, &stderr_path)
         ))
     })?;
     let bytes = fs::read(&docx_path).map_err(|error| ConvertError::io(&docx_path, error))?;
@@ -79,6 +100,53 @@ pub(crate) fn convert(source: &Path) -> Result<Converted, ConvertError> {
         "Legacy DOC is converted with LibreOffice first. Macros, form fields, tracked changes, and some layout may not be kept.",
     ));
     Ok(converted)
+}
+
+/// Check whether the LibreOffice engine is available on this machine.
+pub(crate) fn engine_available() -> bool {
+    find_engine().is_some()
+}
+
+enum WaitOutcome {
+    Finished(ExitStatus),
+    TimedOut,
+}
+
+fn wait_with_timeout(child: &mut Child, timeout: Duration) -> std::io::Result<WaitOutcome> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(WaitOutcome::Finished(status));
+        }
+        if Instant::now() >= deadline {
+            terminate(child);
+            let _ = child.wait();
+            return Ok(WaitOutcome::TimedOut);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn terminate(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill")
+            .arg("/PID")
+            .arg(child.id().to_string())
+            .arg("/T")
+            .arg("/F")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
+}
+
+fn read_messages(stdout: &Path, stderr: &Path) -> String {
+    messages(
+        &fs::read(stdout).unwrap_or_default(),
+        &fs::read(stderr).unwrap_or_default(),
+    )
 }
 
 fn find_docx(dir: &Path) -> Option<PathBuf> {
@@ -183,5 +251,40 @@ impl WorkDir {
 impl Drop for WorkDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stops_a_hanging_engine() {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "ping -n 30 127.0.0.1 > nul"]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command.args(["-c", "sleep 30"]);
+            command
+        };
+        let mut child = command
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let started = Instant::now();
+        let outcome = wait_with_timeout(&mut child, Duration::from_millis(300)).unwrap();
+        assert!(matches!(outcome, WaitOutcome::TimedOut));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn timeout_error_has_a_clear_message() {
+        let error = ConvertError::DocEngineTimeout { seconds: 120 };
+        assert_eq!(error.code(), "doc_engine_timeout");
+        assert!(error.to_string().contains("120 seconds"), "{error}");
     }
 }

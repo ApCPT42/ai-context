@@ -140,6 +140,11 @@ export async function pickFiles(
   return typeof selected === "string" ? [selected] : [];
 }
 
+/** Check whether the local LibreOffice engine for legacy DOC files is present. */
+export async function docEngineAvailable(): Promise<boolean> {
+  return invoke<boolean>("doc_engine_available");
+}
+
 export async function startTask(
   request: TaskRequest,
   onEvent: (event: TaskEvent) => void,
