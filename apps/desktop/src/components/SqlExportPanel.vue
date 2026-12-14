@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import {
   describeIpcError,
+  describePhase,
   pickDirectory,
   pickFile,
   revealResult,
@@ -264,7 +265,7 @@ async function reveal(path: string) {
       <button type="button" class="button" :disabled="!busy" @click="cancel">Batal</button>
     </div>
 
-    <p class="status-line">Status: <strong>{{ statusText }}</strong> · fase: {{ phase }}</p>
+    <p class="status-line">Status: <strong>{{ statusText }}</strong> · fase: {{ describePhase(phase) }}</p>
 
     <div
       class="progress"

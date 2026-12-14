@@ -219,6 +219,12 @@ def database_engine(database):
         path = Path(str(database.get("path") or ""))
         if not path.is_absolute() or not path.is_file():
             raise WorkerError("database_missing", "File database tidak ditemukan.")
+        # SQLite answers SELECT 1 without reading the file, so a text file
+        # would otherwise pass the connection test.
+        with path.open("rb") as handle:
+            header = handle.read(16)
+        if header and header != b"SQLite format 3\x00":
+            raise WorkerError("database_invalid", "File bukan database SQLite.")
         database_url = "sqlite:///file:" + path.as_posix() + "?mode=ro&uri=true"
         return make_engine({"DATABASE_URL": database_url})
     if driver == "oracle":

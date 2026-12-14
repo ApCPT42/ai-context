@@ -64,6 +64,15 @@ pub fn resolve() -> Result<WorkerCommand, IpcError> {
         return Ok(WorkerCommand::Exe(exe));
     }
 
+    // An installed app must carry its worker. Only a development build can
+    // fall back to the repository `.venv`.
+    if !cfg!(debug_assertions) {
+        return Err(IpcError::new(
+            "worker_missing",
+            "Worker SQL tidak ditemukan. Pasang ulang AI Context.",
+        ));
+    }
+
     let root = repo_root();
     let python = env::var_os("AI_CONTEXT_PYTHON")
         .map(PathBuf::from)

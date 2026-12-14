@@ -22,6 +22,19 @@ export type TaskStatus =
 export type OcrLanguage = "id" | "en";
 export type OracleConnectType = "service_name" | "sid";
 
+const PHASE_LABELS: Record<TaskPhase, string> = {
+  queued: "menunggu",
+  connect: "koneksi",
+  execute: "eksekusi",
+  fetch_export: "mengambil data",
+  publish: "menyimpan",
+};
+
+/** Indonesian label for a task phase. */
+export function describePhase(phase: TaskPhase | "-"): string {
+  return phase === "-" ? "-" : PHASE_LABELS[phase];
+}
+
 /** Nonsecret Oracle profile. The password stays in Windows Credential Manager. */
 export interface ConnectionProfile {
   id: string;

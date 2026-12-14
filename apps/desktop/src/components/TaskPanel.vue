@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   describeIpcError,
+  describePhase,
   installedOcrPacks,
   pickDirectory,
   pickFiles,
@@ -438,7 +439,7 @@ async function run() {
       <button type="button" class="button" :disabled="!busy" @click="cancel">Batal</button>
     </div>
 
-    <p class="status-line">Status: <strong>{{ statusText }}</strong> · fase: {{ phase }}</p>
+    <p class="status-line">Status: <strong>{{ statusText }}</strong> · fase: {{ describePhase(phase) }}</p>
 
     <div
       class="progress"

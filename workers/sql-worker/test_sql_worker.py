@@ -216,6 +216,19 @@ class WorkerTest(unittest.TestCase):
         self.assertEqual(events[-1]["rows"], 1)
         self.assertFalse(any(event["event"] == "artifact_ready" for event in events))
 
+    def test_connection_action_reports_a_non_database_file(self):
+        broken = self.dir / "bukan.sqlite"
+        broken.write_text("bukan database", encoding="utf-8")
+
+        events, code, stderr = self.run_worker(
+            {"database": {"driver": "sqlite", "path": str(broken)}},
+            action="test_connection",
+        )
+
+        self.assertEqual(code, 1, stderr)
+        self.assertEqual(events[-1]["event"], "error")
+        self.assertEqual(events[-1]["code"], "database_invalid")
+
     def test_oracle_url_uses_structured_fields(self):
         payload = {
             "driver": "oracle",

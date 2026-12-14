@@ -47,7 +47,6 @@ onMounted(async () => {
         <li>CSV menjadi tabel bersih di <code>tables/</code></li>
         <li>JSON menjadi <code>metadata/data.json</code>, plus tabel bila isinya array objek datar</li>
         <li>XML menjadi <code>metadata/source.xml</code>, pohon elemen, dan tabel bila barisnya berulang</li>
-        <li>DOCX menjadi Markdown, tabel, dan gambar</li>
         <li>DOC memakai LibreOffice lokal untuk membuat DOCX, lalu memakai jalur DOCX yang sama</li>
         <li>XLSX menjadi CSV per sheet, plus metadata workbook, formula, gambar, dan data chart</li>
         <li>XLS menjadi CSV per sheet dan metadata workbook; batas ekstraksi legacy diberi warning</li>
