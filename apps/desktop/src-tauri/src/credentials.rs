@@ -183,7 +183,27 @@ pub fn delete_password(profile_id: &str) -> Result<(), IpcError> {
             format!("Gagal menghapus password dari Windows Credential Manager: {error}"),
         ));
     }
-    Ok(())
+
+    // The vault can still answer a read from a cache right after a delete.
+    // Confirm the removal before the app reports success.
+    for _ in 0..10 {
+        if credential_gone(profile_id) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    Err(IpcError::new(
+        "credential_delete_failed",
+        "Password masih ada setelah dihapus. Coba hapus profil sekali lagi.",
+    ))
+}
+
+#[cfg(windows)]
+fn credential_gone(profile_id: &str) -> bool {
+    match read_password(profile_id) {
+        Ok(_) => false,
+        Err(error) => error.code == "password_missing",
+    }
 }
 
 #[cfg(not(windows))]
@@ -193,6 +213,14 @@ pub fn delete_password(_profile_id: &str) -> Result<(), IpcError> {
 
 pub fn has_password(profile_id: &str) -> bool {
     read_password(profile_id).is_ok()
+}
+
+/// Tests share one Windows credential store. Run them one at a time so a
+/// delete in one test cannot be seen by a read in another test.
+#[cfg(test)]
+pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poison| poison.into_inner())
 }
 
 #[cfg(all(test, windows))]
@@ -210,6 +238,7 @@ mod tests {
 
     #[test]
     fn credential_round_trip_and_delete() {
+        let _guard = test_lock();
         let id = test_id();
         let password = "rahasia-uji-123";
         let _ = delete_password(&id);

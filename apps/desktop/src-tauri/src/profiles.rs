@@ -539,6 +539,7 @@ mod tests {
 
     #[test]
     fn saved_profile_json_has_no_secret_fields() {
+        let _guard = crate::credentials::test_lock();
         let store = temp_store("json");
         let saved = save_profile(&store, input("Demo JSON"), Some("rahasia-json".to_string()))
             .expect("profil disimpan");
@@ -606,6 +607,7 @@ mod tests {
 
     #[test]
     fn new_password_resets_verified_status() {
+        let _guard = crate::credentials::test_lock();
         let store = temp_store("password");
         let saved = save_profile(&store, input("Demo"), Some("rahasia-lama".to_string()))
             .expect("profil disimpan");
@@ -651,6 +653,7 @@ mod tests {
 
     #[test]
     fn delete_removes_profile_and_password() {
+        let _guard = crate::credentials::test_lock();
         let store = temp_store("delete");
         let saved = save_profile(&store, input("Demo"), Some("rahasia-hapus".to_string()))
             .expect("profil disimpan");
