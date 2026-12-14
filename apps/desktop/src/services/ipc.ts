@@ -244,3 +244,10 @@ export async function deleteProfile(profileId: string): Promise<void> {
 export async function testConnection(profileId: string): Promise<ConnectionTestResult> {
   return invoke<ConnectionTestResult>("test_connection", { profileId });
 }
+
+/** Test a SQLite file with one SELECT 1. */
+export async function testSqliteConnection(
+  databasePath: string,
+): Promise<ConnectionTestResult> {
+  return invoke<ConnectionTestResult>("test_sqlite_connection", { databasePath });
+}

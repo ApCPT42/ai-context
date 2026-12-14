@@ -29,6 +29,7 @@ pub fn run() {
             commands::list_profiles,
             commands::save_profile,
             commands::delete_profile,
+            commands::test_sqlite_connection,
             commands::test_connection,
         ])
         .run(tauri::generate_context!())

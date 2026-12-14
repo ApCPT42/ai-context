@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, ref, watch } from "vue";
 import {
   describeIpcError,
   pickDirectory,
   pickFile,
   revealResult,
+  testSqliteConnection,
   type ConnectionProfile,
   type TaskRequest,
 } from "../services/ipc";
@@ -17,6 +18,9 @@ const oracleProfile = ref<ConnectionProfile | null>(null);
 const sql = ref("");
 const format = ref("csv");
 const outputDir = ref("");
+const testingConnection = ref(false);
+const testMessage = ref("");
+const testError = ref("");
 
 const {
   taskId,
@@ -42,6 +46,21 @@ const ready = computed(() => {
     return Boolean(oracleProfile.value?.id && oracleProfile.value.has_password);
   }
   return databasePath.value.trim() !== "";
+});
+
+const canTestSqlite = computed(
+  () => databasePath.value.trim() !== "" && !busy.value && !testingConnection.value,
+);
+
+const sqliteTestHint = computed(() =>
+  databasePath.value.trim() === ""
+    ? "Pilih file database dulu."
+    : "Uji koneksi dan jalankan SELECT 1.",
+);
+
+watch(databasePath, () => {
+  testMessage.value = "";
+  testError.value = "";
 });
 
 const statusText = computed(() => {
@@ -87,7 +106,27 @@ async function chooseFolder() {
   }
 }
 
+async function testSqlite() {
+  if (!canTestSqlite.value) {
+    return;
+  }
+  testingConnection.value = true;
+  testMessage.value = "";
+  testError.value = "";
+  try {
+    const result = await testSqliteConnection(databasePath.value.trim());
+    testMessage.value = `${result.message} (${result.elapsed_ms} ms)`;
+  } catch (error) {
+    testError.value = describeIpcError(error);
+  } finally {
+    testingConnection.value = false;
+  }
+}
+
 async function run() {
+  if (testingConnection.value) {
+    return;
+  }
   const request: Omit<TaskRequest, "kind"> = {
     output_dir: outputDir.value.trim(),
     sql: sql.value,
@@ -124,7 +163,7 @@ async function reveal(path: string) {
         type="button"
         class="button"
         :class="{ 'button-primary': source === 'sqlite' }"
-        :disabled="busy"
+        :disabled="busy || testingConnection"
         @click="source = 'sqlite'"
       >
         SQLite
@@ -133,25 +172,43 @@ async function reveal(path: string) {
         type="button"
         class="button"
         :class="{ 'button-primary': source === 'oracle' }"
-        :disabled="busy"
+        :disabled="busy || testingConnection"
         @click="source = 'oracle'"
       >
         Oracle 11.2
       </button>
     </div>
 
-    <div v-if="source === 'sqlite'" class="field">
-      <input
-        v-model="databasePath"
-        class="path-input"
-        type="text"
-        placeholder="File database SQLite belum dipilih"
-        aria-label="File database SQLite"
-        :disabled="busy"
-      />
-      <button type="button" class="button" :disabled="busy" @click="chooseDatabase">
-        Pilih file
-      </button>
+    <div v-if="source === 'sqlite'">
+      <div class="field">
+        <input
+          v-model="databasePath"
+          class="path-input"
+          type="text"
+          placeholder="File database SQLite belum dipilih"
+          aria-label="File database SQLite"
+          :disabled="busy || testingConnection"
+        />
+        <button
+          type="button"
+          class="button"
+          :disabled="busy || testingConnection"
+          @click="chooseDatabase"
+        >
+          Pilih file
+        </button>
+        <button
+          type="button"
+          class="button"
+          :disabled="!canTestSqlite"
+          :title="sqliteTestHint"
+          @click="testSqlite"
+        >
+          {{ testingConnection ? "Menguji..." : "Uji koneksi" }}
+        </button>
+      </div>
+      <p v-if="testMessage" class="panel-note profile-info">{{ testMessage }}</p>
+      <p v-if="testError" class="error-text">{{ testError }}</p>
     </div>
 
     <ConnectionProfiles
@@ -199,7 +256,7 @@ async function reveal(path: string) {
       <button
         type="button"
         class="button button-primary"
-        :disabled="busy || !ready"
+        :disabled="busy || testingConnection || !ready"
         @click="run"
       >
         Mulai ekspor
