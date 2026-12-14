@@ -1,0 +1,72 @@
+# Batas konversi File Conversion 4LLM
+
+Hasil uji nyata pada 14 Desember 2026 di Windows x64. File uji dibuat dengan
+python-docx, XlsxWriter, python-pptx, dan ekspor PDF LibreOffice. Semua file
+memakai isi yang umum dipakai orang: heading, teks tebal/miring, daftar, tabel,
+gambar, angka, tanggal, formula, chart, dan catatan pembicara.
+
+## Hasil uji
+
+| Format | Isi uji | Status | Peringatan |
+| --- | --- | --- | --- |
+| DOCX | Heading, teks tebal/miring, 2 butir daftar, tabel dengan sel gabungan, gambar | Partial | `MERGED_CELLS_FLATTENED` |
+| PDF | 1 halaman dari DOCX, teks, tabel, gambar | Partial | `IMAGES_NOT_EXTRACTED` |
+| XLSX | 2 sheet terlihat, 1 sheet tersembunyi, angka, tanggal, 4 formula, gambar, chart | Partial | `CHART_RENDER_UNAVAILABLE` |
+| PPTX | 3 slide, bullet, tabel, gambar, catatan pembicara, chart | Partial | `CHARTS_NOT_EXTRACTED` |
+
+Status `Partial` berarti teks dan data utama sudah ada, tetapi sebagian isi
+tidak diekstrak. Peringatan ditulis di `manifest.json` dan `README.md` di dalam
+setiap paket.
+
+## Batas DOCX
+
+- Sel tabel gabungan ditulis sebagai sel terpisah. Kolom berikutnya tetap pada
+  posisinya, dan sel gabungan menjadi sel kosong. Peringatan:
+  `MERGED_CELLS_FLATTENED`.
+- Catatan kaki, catatan akhir, komentar, macro, tabel bersarang, dan objek
+  tertanam tidak diekstrak. Peringatan sesuai jenisnya.
+- Gambar disalin ke `images/`. Teks alternatif dipakai bila ada.
+
+## Batas PDF
+
+- Hanya teks per halaman yang diambil (`## Page 1`, `## Page 2`, dan seterusnya).
+- Gambar tidak diekstrak. Peringatan: `IMAGES_NOT_EXTRACTED`.
+- Tata letak tabel dan kolom tidak dipertahankan. Sel tabel menjadi satu baris
+  teks, misalnya `Wilayah Kuartal Nilai`.
+- Halaman tanpa lapisan teks (scan) butuh paket OCR Windows yang terpasang.
+
+## Batas XLSX
+
+- Data chart disimpan di `charts/*.json`. Gambar chart tidak dirender.
+  Peringatan: `CHART_RENDER_UNAVAILABLE`.
+- Formula memakai nilai cached di file. File yang tidak menyimpan nilai cached
+  (misalnya hasil library) menampilkan `0`.
+- Sheet tersembunyi tetap diekstrak. Statusnya ditulis sebagai
+  `"state": "hidden"` di `metadata/workbook.json`.
+- Angka mengikuti format tampilan Excel, misalnya `"1,200.50"`. Tanggal memakai
+  ISO 8601, misalnya `2027-01-15`.
+- ID dengan nol di depan tetap teks, misalnya `00001`.
+
+## Batas PPTX
+
+- Data chart tidak diekstrak. Peringatan: `CHARTS_NOT_EXTRACTED`. Teks di slide
+  chart tetap ada.
+- Teks, bullet, tabel, gambar, dan catatan pembicara diekstrak.
+- Satu file Markdown ditulis per slide di `slides/`.
+
+## Batas umum
+
+- Ukuran input maksimum 64 MiB.
+- File `.doc` butuh LibreOffice lokal. Tanpa LibreOffice, file ditolak dengan
+  pesan yang jelas.
+- Macro tidak dibaca atau dijalankan.
+- Gambar dan tautan remote tidak diunduh.
+- File Office yang dilindungi password belum diuji.
+
+## Perbaikan dari uji ini
+
+- Daftar bernomor dari style Word (misalnya `List Bullet`) sekarang terbaca.
+  Sebelumnya bullet hilang pada DOCX nyata.
+- Sel tabel gabungan tidak lagi menggeser sel berikutnya ke kolom yang salah.
+- Spasi di sekitar teks tebal/miring tidak lagi menempelkan penanda Markdown
+  menjadi `**Tebal*** dan miring*`.

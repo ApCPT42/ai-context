@@ -23,7 +23,7 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         .and_then(|document| document.child("body"))
         .ok_or_else(|| invalid("the document has no body"))?;
 
-    let styles = read_styles(&mut zip)?;
+    let (styles, style_numbering) = read_styles(&mut zip)?;
     let numbering = read_numbering(&mut zip)?;
     let rels = ooxml::relationships(&mut zip, "word/document.xml")
         .map_err(|error| invalid(&error))?;
@@ -34,6 +34,7 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
 
     let mut renderer = Renderer {
         styles,
+        style_numbering,
         numbering,
         rels,
         media: MediaStore::default(),
@@ -160,6 +161,7 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
 
 struct Renderer {
     styles: HashMap<String, String>,
+    style_numbering: HashMap<String, (String, usize)>,
     numbering: HashMap<String, Vec<bool>>,
     rels: HashMap<String, ooxml::Relationship>,
     media: MediaStore,
@@ -204,26 +206,34 @@ impl Renderer {
             .and_then(|value| value.attr("val"));
         let heading = self.heading_level(style_id);
 
-        let mut list_level = 0usize;
-        let mut ordered = false;
-        if let Some(numbering) = properties
+        // Word stores list numbering either on the paragraph or on its style.
+        // Real documents often use the style (for example "List Bullet").
+        let mut numbering_id = properties
             .and_then(|value| value.child("numPr"))
             .and_then(|value| value.child("numId"))
             .and_then(|value| value.attr("val"))
+            .filter(|value| *value != "0")
+            .map(str::to_string);
+        let mut list_level = properties
+            .and_then(|value| value.child("numPr"))
+            .and_then(|value| value.child("ilvl"))
+            .and_then(|value| value.attr("val"))
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
+        if numbering_id.is_none()
+            && let Some((style_numbering, style_level)) =
+                style_id.and_then(|id| self.style_numbering.get(id))
         {
-            list_level = properties
-                .and_then(|value| value.child("numPr"))
-                .and_then(|value| value.child("ilvl"))
-                .and_then(|value| value.attr("val"))
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(0);
-            ordered = self
-                .numbering
-                .get(numbering)
-                .and_then(|levels| levels.get(list_level))
-                .copied()
-                .unwrap_or(false);
+            numbering_id = Some(style_numbering.clone());
+            list_level = *style_level;
         }
+        let is_list = numbering_id.is_some();
+        let ordered = numbering_id
+            .as_deref()
+            .and_then(|id| self.numbering.get(id))
+            .and_then(|levels| levels.get(list_level))
+            .copied()
+            .unwrap_or(false);
 
         let text = self.inline(zip, paragraph)?;
         let text = collapse_whitespace(&text);
@@ -234,7 +244,7 @@ impl Renderer {
         self.paragraphs += 1;
         let block = if let Some(level) = heading {
             format!("{} {text}", "#".repeat(level))
-        } else if list_level > 0 || has_numbering(properties) {
+        } else if is_list {
             let indent = "  ".repeat(list_level);
             let marker = if ordered { "1." } else { "-" };
             format!("{indent}{marker} {text}")
@@ -260,6 +270,13 @@ impl Renderer {
                 {
                     self.merged_cells = true;
                 }
+                let span = cell
+                    .child("tcPr")
+                    .and_then(|value| value.child("gridSpan"))
+                    .and_then(|value| value.attr("val"))
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .max(1);
                 let mut text = String::new();
                 for node in &cell.children {
                     let Node::Element(element) = node else {
@@ -280,6 +297,11 @@ impl Renderer {
                     }
                 }
                 cells.push(text);
+                // A merged cell covers several grid columns. Keep the extra
+                // columns empty so later cells stay in their own column.
+                for _ in 1..span {
+                    cells.push(String::new());
+                }
             }
             if !cells.is_empty() {
                 rows.push(cells);
@@ -387,7 +409,14 @@ impl Renderer {
             return Ok(());
         }
 
-        let mut text = inner;
+        // Keep surrounding spaces outside the markers. Otherwise two runs
+        // like bold "Tebal" and italic " dan miring" become "**Tebal***...*",
+        // which is ambiguous Markdown.
+        let leading_len = inner.len() - inner.trim_start().len();
+        let rest = &inner[leading_len..];
+        let trailing_len = rest.len() - rest.trim_end().len();
+        let core = &rest[..rest.len() - trailing_len];
+        let mut text = core.to_string();
         if strike {
             text = format!("~~{text}~~");
         }
@@ -397,7 +426,9 @@ impl Renderer {
         if bold {
             text = format!("**{text}**");
         }
+        out.push_str(&inner[..leading_len]);
         out.push_str(&text);
+        out.push_str(&rest[rest.len() - trailing_len..]);
         Ok(())
     }
 
@@ -509,13 +540,6 @@ impl Renderer {
     }
 }
 
-fn has_numbering(properties: Option<&Element>) -> bool {
-    properties
-        .and_then(|value| value.child("numPr"))
-        .and_then(|value| value.child("numId"))
-        .is_some()
-}
-
 fn is_on(element: &Element) -> bool {
     match element.attr("val") {
         Some(value) => !matches!(value, "0" | "false" | "off"),
@@ -555,26 +579,88 @@ fn count_notes(
         .count())
 }
 
+struct StyleEntry {
+    name: Option<String>,
+    based_on: Option<String>,
+    numbering: Option<(String, usize)>,
+}
+
 fn read_styles(
     zip: &mut ZipArchive<Cursor<&[u8]>>,
-) -> Result<HashMap<String, String>, ConvertError> {
+) -> Result<(HashMap<String, String>, HashMap<String, (String, usize)>), ConvertError> {
     let Some(xml) = ooxml::part_text(zip, "word/styles.xml").map_err(|error| invalid(&error))?
     else {
-        return Ok(HashMap::new());
+        return Ok((HashMap::new(), HashMap::new()));
     };
     let root = xmltree::parse(&xml).map_err(|error| invalid(&format!("styles are invalid: {error}")))?;
-    let mut styles = HashMap::new();
+    let mut entries: HashMap<String, StyleEntry> = HashMap::new();
     if let Some(container) = root.child("styles") {
         for style in container.children_named("style") {
             let Some(id) = style.attr("styleId") else {
                 continue;
             };
-            if let Some(name) = style.child("name").and_then(|value| value.attr("val")) {
-                styles.insert(id.to_string(), name.to_string());
-            }
+            let name = style
+                .child("name")
+                .and_then(|value| value.attr("val"))
+                .map(str::to_string);
+            let based_on = style
+                .child("basedOn")
+                .and_then(|value| value.attr("val"))
+                .map(str::to_string);
+            let numbering = style
+                .child("pPr")
+                .and_then(|value| value.child("numPr"))
+                .and_then(style_numbering);
+            entries.insert(
+                id.to_string(),
+                StyleEntry {
+                    name,
+                    based_on,
+                    numbering,
+                },
+            );
         }
     }
-    Ok(styles)
+
+    let mut styles = HashMap::new();
+    let mut style_numbering = HashMap::new();
+    for (id, entry) in &entries {
+        if let Some(name) = &entry.name {
+            styles.insert(id.clone(), name.clone());
+        }
+        if let Some(numbering) = inherited_numbering(id, &entries) {
+            style_numbering.insert(id.clone(), numbering);
+        }
+    }
+    Ok((styles, style_numbering))
+}
+
+fn style_numbering(properties: &Element) -> Option<(String, usize)> {
+    let num_id = properties
+        .child("numId")
+        .and_then(|value| value.attr("val"))
+        .filter(|value| *value != "0")?;
+    let level = properties
+        .child("ilvl")
+        .and_then(|value| value.attr("val"))
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    Some((num_id.to_string(), level))
+}
+
+fn inherited_numbering(
+    id: &str,
+    entries: &HashMap<String, StyleEntry>,
+) -> Option<(String, usize)> {
+    let mut current = Some(id.to_string());
+    for _ in 0..10 {
+        let entry = entries.get(current.as_deref()?)?;
+        if let Some(numbering) = &entry.numbering {
+            return Some(numbering.clone());
+        }
+        current = entry.based_on.clone();
+    }
+    None
 }
 
 fn read_numbering(
@@ -647,6 +733,7 @@ mod tests {
         styles.insert("Title".to_string(), "Title".to_string());
         let renderer = Renderer {
             styles,
+            style_numbering: HashMap::new(),
             numbering: HashMap::new(),
             rels: HashMap::new(),
             media: MediaStore::default(),

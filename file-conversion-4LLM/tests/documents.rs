@@ -131,6 +131,58 @@ fn docx_with_empty_notes() -> Vec<u8> {
     ])
 }
 
+fn docx_with_style_numbering() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body>
+  <w:p><w:pPr><w:pStyle w:val="ListBullet"/></w:pPr><w:r><w:t>Butir gaya</w:t></w:r></w:p>
+</w:body>
+</w:document>"#;
+    let styles = r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:style w:type="paragraph" w:styleId="ListBullet">
+  <w:name w:val="List Bullet"/>
+  <w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>
+</w:style>
+</w:styles>"#;
+    let numbering = r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/></w:lvl></w:abstractNum>
+<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+</w:numbering>"#;
+
+    package_bytes(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/styles.xml", styles.as_bytes()),
+        ("word/numbering.xml", numbering.as_bytes()),
+    ])
+}
+
+fn docx_with_merged_table_cell() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body><w:tbl>
+  <w:tr>
+    <w:tc><w:p><w:r><w:t>Nama</w:t></w:r></w:p></w:tc>
+    <w:tc><w:p><w:r><w:t>Kuartal</w:t></w:r></w:p></w:tc>
+    <w:tc><w:p><w:r><w:t>Nilai</w:t></w:r></w:p></w:tc>
+  </w:tr>
+  <w:tr>
+    <w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Total</w:t></w:r></w:p></w:tc>
+    <w:tc><w:p><w:r><w:t>1500</w:t></w:r></w:p></w:tc>
+  </w:tr>
+</w:tbl></w:body>
+</w:document>"#;
+
+    package_bytes(&[("word/document.xml", document.as_bytes())])
+}
+
+fn docx_with_adjacent_bold_and_italic_runs() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body>
+  <w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Tebal</w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve"> dan miring</w:t></w:r></w:p>
+</w:body>
+</w:document>"#;
+
+    package_bytes(&[("word/document.xml", document.as_bytes())])
+}
+
 fn pptx() -> Vec<u8> {
     let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
@@ -253,6 +305,61 @@ fn docx_empty_notes_part_is_not_partial() {
         "{:?}",
         manifest.warnings
     );
+}
+
+#[test]
+fn docx_style_numbering_becomes_a_bullet() {
+    let root = TempRoot::new("docx-style-list");
+    let output = root.output();
+    let source = root.file("gaya.docx", &docx_with_style_numbering());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-style-list",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("- Butir gaya"), "{content}");
+}
+
+#[test]
+fn docx_merged_cell_keeps_the_next_columns() {
+    let root = TempRoot::new("docx-gridspan");
+    let output = root.output();
+    let source = root.file("gabung.docx", &docx_with_merged_table_cell());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-gridspan",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("| Total |  | 1500 |"), "{content}");
+    assert!(read_manifest(&outcome.package_dir)
+        .warnings
+        .iter()
+        .any(|warning| warning.code == "MERGED_CELLS_FLATTENED"));
+}
+
+#[test]
+fn docx_emphasis_markers_do_not_touch() {
+    let root = TempRoot::new("docx-emphasis");
+    let output = root.output();
+    let source = root.file("tebal.docx", &docx_with_adjacent_bold_and_italic_runs());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-emphasis",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("**Tebal** *dan miring*"), "{content}");
 }
 
 #[test]
