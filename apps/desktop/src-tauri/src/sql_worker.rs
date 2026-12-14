@@ -52,9 +52,16 @@ impl WorkerCommand {
 }
 
 /// Find the worker. Overrides: `AI_CONTEXT_SQL_WORKER`, `AI_CONTEXT_PYTHON`.
+///
+/// An installed app carries `sql-worker.exe` next to its own executable.
+/// The repository `.venv` is only the development fallback.
 pub fn resolve() -> Result<WorkerCommand, IpcError> {
     if let Some(exe) = env::var_os("AI_CONTEXT_SQL_WORKER") {
         return Ok(WorkerCommand::Exe(PathBuf::from(exe)));
+    }
+
+    if let Some(exe) = bundled_worker() {
+        return Ok(WorkerCommand::Exe(exe));
     }
 
     let root = repo_root();
@@ -71,6 +78,17 @@ pub fn resolve() -> Result<WorkerCommand, IpcError> {
         "worker_missing",
         "Worker SQL tidak ditemukan. Jalankan run.bat sekali untuk membuat .venv, atau set AI_CONTEXT_SQL_WORKER.",
     ))
+}
+
+fn bundled_worker() -> Option<PathBuf> {
+    let current = env::current_exe().ok()?;
+    worker_in_dir(current.parent()?)
+}
+
+/// The sidecar name after Tauri strips the target triple from `externalBin`.
+fn worker_in_dir(directory: &Path) -> Option<PathBuf> {
+    let exe = directory.join("sql-worker.exe");
+    exe.is_file().then_some(exe)
 }
 
 /// Repo root from the compiled manifest path (`apps/desktop/src-tauri`).
@@ -474,5 +492,22 @@ mod tests {
     #[test]
     fn rejects_malformed_json() {
         assert!(WorkerEvent::parse("{bukan json}").is_err());
+    }
+
+    #[test]
+    fn finds_only_a_worker_file_next_to_the_app() {
+        let dir = std::env::temp_dir().join(format!(
+            "ai-context-sidecar-{}-{}",
+            std::process::id(),
+            Instant::now().elapsed().as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("folder uji dibuat");
+        assert!(worker_in_dir(&dir).is_none());
+
+        let exe = dir.join("sql-worker.exe");
+        std::fs::write(&exe, b"uji").expect("file uji dibuat");
+        assert_eq!(worker_in_dir(&dir), Some(exe.clone()));
+
+        std::fs::remove_dir_all(&dir).expect("folder uji dihapus");
     }
 }

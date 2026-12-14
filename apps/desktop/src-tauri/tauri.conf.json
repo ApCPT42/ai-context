@@ -25,7 +25,8 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "externalBin": ["binaries/sql-worker"],
     "resources": {
       "../../../file-conversion-4LLM/vendor/pdfium/pdfium.dll": "pdfium.dll"
     },
