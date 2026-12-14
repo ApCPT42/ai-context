@@ -77,3 +77,5 @@ setiap paket.
   peringatan, dan isi chart hilang.
 - Format angka chart (misalnya `General`) tidak lagi masuk sebagai nilai point.
 - Nama kategori chart (misalnya `Q1`, `Q2`) sekarang ikut tersimpan di JSON.
+- Chart scatter sekarang menyimpan nilai sumbu X sebagai kategori dan sumbu Y
+  sebagai nilai. Sebelumnya daftar seri kosong.

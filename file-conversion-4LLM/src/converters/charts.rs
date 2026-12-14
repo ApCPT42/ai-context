@@ -55,8 +55,8 @@ pub(crate) fn parse_chart(xml: &str) -> Result<ChartInfo, String> {
                     }
                     "ser" => current = Some(ChartSeries::default()),
                     "tx" => in_tx = true,
-                    "cat" => in_cat = true,
-                    "val" => in_val = true,
+                    "cat" | "xVal" => in_cat = true,
+                    "val" | "yVal" => in_val = true,
                     "numCache" | "strCache" => in_cache = true,
                     "formatCode" => in_format = true,
                     _ => {}
@@ -110,8 +110,8 @@ pub(crate) fn parse_chart(xml: &str) -> Result<ChartInfo, String> {
                         }
                     }
                     "tx" => in_tx = false,
-                    "cat" => in_cat = false,
-                    "val" => {
+                    "cat" | "xVal" => in_cat = false,
+                    "val" | "yVal" => {
                         in_val = false;
                         in_cache = false;
                     }
@@ -159,4 +159,32 @@ struct ChartSeries {
     value_ref: Option<String>,
     cached_categories: Vec<String>,
     cached: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scatter_axes_become_categories_and_values() {
+        let xml = r#"<c:chartSpace><c:chart><c:plotArea><c:scatterChart><c:ser>
+            <c:tx><c:strRef><c:f>Sheet1!$B$1</c:f></c:strRef></c:tx>
+            <c:xVal><c:numRef><c:f>Sheet1!$A$2:$A$4</c:f><c:numCache>
+                <c:pt idx="0"><c:v>1</c:v></c:pt>
+                <c:pt idx="1"><c:v>2</c:v></c:pt>
+            </c:numCache></c:numRef></c:xVal>
+            <c:yVal><c:numRef><c:f>Sheet1!$B$2:$B$4</c:f><c:numCache>
+                <c:pt idx="0"><c:v>10</c:v></c:pt>
+                <c:pt idx="1"><c:v>20</c:v></c:pt>
+            </c:numCache></c:numRef></c:yVal>
+        </c:ser></c:scatterChart></c:plotArea></c:chart></c:chartSpace>"#;
+
+        let info = parse_chart(xml).expect("chart diparse");
+        assert_eq!(info.chart_type, "scatter");
+        let series = &info.series[0];
+        assert_eq!(series["category_ref"], "Sheet1!$A$2:$A$4");
+        assert_eq!(series["value_ref"], "Sheet1!$B$2:$B$4");
+        assert_eq!(series["cached_categories"], json!(["1", "2"]));
+        assert_eq!(series["cached"], json!(["10", "20"]));
+    }
 }
