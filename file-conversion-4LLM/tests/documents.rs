@@ -183,6 +183,42 @@ fn docx_with_adjacent_bold_and_italic_runs() -> Vec<u8> {
     package_bytes(&[("word/document.xml", document.as_bytes())])
 }
 
+fn pptx_with_chart() -> Vec<u8> {
+    let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
+</p:presentation>"#;
+    let presentation_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>"#;
+    let slide = r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:cSld><p:spTree>
+  <p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Grafik</a:t></a:r></a:p></p:txBody></p:sp>
+  <p:graphicFrame><p:nvGraphicFramePr/><p:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" r:id="rId5"/></a:graphicData></a:graphic></p:graphicFrame>
+</p:spTree></p:cSld>
+</p:sld>"#;
+    let slide_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="../charts/chart1.xml"/>
+</Relationships>"#;
+    let chart = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<c:chart>
+  <c:title><c:tx><c:rich><a:p><a:r><a:t>Penjualan</a:t></a:r></a:p></c:rich></c:tx></c:title>
+  <c:plotArea><c:barChart><c:ser>
+    <c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>Nilai</c:v></c:pt></c:strCache></c:strRef></c:tx>
+    <c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt></c:strCache></c:strRef></c:cat>
+    <c:val><c:numRef><c:numCache><c:formatCode>General</c:formatCode><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt></c:numCache></c:numRef></c:val>
+  </c:ser></c:barChart></c:plotArea>
+</c:chart>
+</c:chartSpace>"#;
+
+    package_bytes(&[
+        ("ppt/presentation.xml", presentation.as_bytes()),
+        ("ppt/_rels/presentation.xml.rels", presentation_rels.as_bytes()),
+        ("ppt/slides/slide1.xml", slide.as_bytes()),
+        ("ppt/slides/_rels/slide1.xml.rels", slide_rels.as_bytes()),
+        ("ppt/charts/chart1.xml", chart.as_bytes()),
+    ])
+}
+
 fn pptx() -> Vec<u8> {
     let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
@@ -360,6 +396,39 @@ fn docx_emphasis_markers_do_not_touch() {
 
     let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
     assert!(content.contains("**Tebal** *dan miring*"), "{content}");
+}
+
+#[test]
+fn pptx_chart_data_is_extracted() {
+    let root = TempRoot::new("pptx-chart");
+    let output = root.output();
+    let source = root.file("grafik.pptx", &pptx_with_chart());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pptx-chart",
+    ))
+    .unwrap();
+
+    let chart = fs::read_to_string(outcome.package_dir.join("charts/chart_1.json")).unwrap();
+    assert!(chart.contains("\"title\": \"Penjualan\""), "{chart}");
+    assert!(chart.contains("\"10\""), "{chart}");
+    assert!(chart.contains("\"20\""), "{chart}");
+    assert!(chart.contains("\"cached_categories\""), "{chart}");
+    assert!(chart.contains("\"Q1\""), "{chart}");
+    assert!(chart.contains("\"Q2\""), "{chart}");
+    assert!(!chart.contains("General"), "{chart}");
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Chart: Penjualan"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(manifest.artifacts.iter().any(|item| item.kind == "chart"));
+    assert!(manifest
+        .warnings
+        .iter()
+        .any(|warning| warning.code == "CHART_RENDER_UNAVAILABLE"));
 }
 
 #[test]

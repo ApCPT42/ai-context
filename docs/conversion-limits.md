@@ -12,7 +12,7 @@ gambar, angka, tanggal, formula, chart, dan catatan pembicara.
 | DOCX | Heading, teks tebal/miring, 2 butir daftar, tabel dengan sel gabungan, gambar | Partial | `MERGED_CELLS_FLATTENED` |
 | PDF | 1 halaman dari DOCX, teks, tabel, gambar | Partial | `IMAGES_NOT_EXTRACTED` |
 | XLSX | 2 sheet terlihat, 1 sheet tersembunyi, angka, tanggal, 4 formula, gambar, chart | Partial | `CHART_RENDER_UNAVAILABLE` |
-| PPTX | 3 slide, bullet, tabel, gambar, catatan pembicara, chart | Partial | `CHARTS_NOT_EXTRACTED` |
+| PPTX | 3 slide, bullet, tabel, gambar, catatan pembicara, chart | Partial | `CHART_RENDER_UNAVAILABLE` |
 
 Status `Partial` berarti teks dan data utama sudah ada, tetapi sebagian isi
 tidak diekstrak. Peringatan ditulis di `manifest.json` dan `README.md` di dalam
@@ -37,8 +37,8 @@ setiap paket.
 
 ## Batas XLSX
 
-- Data chart disimpan di `charts/*.json`. Gambar chart tidak dirender.
-  Peringatan: `CHART_RENDER_UNAVAILABLE`.
+- Data chart disimpan di `charts/*.json`, termasuk kategori dan nilai cached.
+  Gambar chart tidak dirender. Peringatan: `CHART_RENDER_UNAVAILABLE`.
 - Formula memakai nilai cached di file. File yang tidak menyimpan nilai cached
   (misalnya hasil library) menampilkan `0`.
 - Sheet tersembunyi tetap diekstrak. Statusnya ditulis sebagai
@@ -49,8 +49,11 @@ setiap paket.
 
 ## Batas PPTX
 
-- Data chart tidak diekstrak. Peringatan: `CHARTS_NOT_EXTRACTED`. Teks di slide
-  chart tetap ada.
+- Data chart disimpan di `charts/*.json`: tipe, judul, seri, kategori cached,
+  dan nilai cached. Gambar chart tidak dirender. Peringatan:
+  `CHART_RENDER_UNAVAILABLE`.
+- Chart yang tidak dapat dibaca ditandai `CHARTS_NOT_EXTRACTED`. Teks di slide
+  tetap ada.
 - Teks, bullet, tabel, gambar, dan catatan pembicara diekstrak.
 - Satu file Markdown ditulis per slide di `slides/`.
 
@@ -70,3 +73,7 @@ setiap paket.
 - Sel tabel gabungan tidak lagi menggeser sel berikutnya ke kolom yang salah.
 - Spasi di sekitar teks tebal/miring tidak lagi menempelkan penanda Markdown
   menjadi `**Tebal*** dan miring*`.
+- Data chart PPTX sekarang diekstrak ke `charts/*.json`. Sebelumnya hanya ada
+  peringatan, dan isi chart hilang.
+- Format angka chart (misalnya `General`) tidak lagi masuk sebagai nilai point.
+- Nama kategori chart (misalnya `Q1`, `Q2`) sekarang ikut tersimpan di JSON.

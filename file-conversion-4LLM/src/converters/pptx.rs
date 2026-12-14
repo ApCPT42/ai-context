@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 
+use serde_json::json;
 use zip::ZipArchive;
 
+use super::charts::parse_chart;
 use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
 use crate::error::ConvertError;
 use crate::ooxml::{self, MediaOutcome, MediaStore};
@@ -41,7 +43,9 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     let mut renderer = Renderer {
         media: MediaStore::default(),
         slides: Vec::new(),
-        charts: 0,
+        chart_files: Vec::new(),
+        chart_paths: Vec::new(),
+        chart_failures: 0,
         embedded: 0,
         merged_cells: false,
         missing_images: 0,
@@ -77,12 +81,18 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     }
 
     let mut warnings = Vec::new();
-    if renderer.charts > 0 {
+    if !renderer.chart_paths.is_empty() {
+        warnings.push(warning(
+            "CHART_RENDER_UNAVAILABLE",
+            "Chart data was extracted, but the original chart image cannot be rendered.",
+        ));
+    }
+    if renderer.chart_failures > 0 {
         warnings.push(warning(
             "CHARTS_NOT_EXTRACTED",
             &format!(
-                "{} chart(s) are not extracted; their slide text is kept.",
-                renderer.charts
+                "{} chart(s) could not be read; their slide text is kept.",
+                renderer.chart_failures
             ),
         ));
     }
@@ -189,6 +199,11 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         artifacts.push(artifact("image", path));
     }
     files.extend(renderer.media.files);
+    let chart_count = renderer.chart_files.len();
+    files.extend(renderer.chart_files);
+    for path in &renderer.chart_paths {
+        artifacts.push(artifact("chart", path));
+    }
 
     if !text_found {
         warnings.push(warning(
@@ -198,9 +213,10 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     }
 
     let summary = vec![format!(
-        "Presentation: {} slides, {} images.",
+        "Presentation: {} slides, {} images, {} charts.",
         renderer.slides.len(),
-        images.len()
+        images.len(),
+        chart_count
     )];
 
     Ok(Converted {
@@ -221,7 +237,9 @@ struct Slide {
 struct Renderer {
     media: MediaStore,
     slides: Vec<Slide>,
-    charts: usize,
+    chart_files: Vec<OutputFile>,
+    chart_paths: Vec<String>,
+    chart_failures: usize,
     embedded: usize,
     merged_cells: bool,
     missing_images: usize,
@@ -243,7 +261,7 @@ impl Renderer {
             match element.name.as_str() {
                 "sp" => self.shape(zip, part, rels, element, slide)?,
                 "pic" => self.picture(zip, part, rels, element, slide)?,
-                "graphicFrame" => self.graphic_frame(zip, element, slide)?,
+                "graphicFrame" => self.graphic_frame(zip, part, rels, element, slide)?,
                 "grpSp" => self.tree(zip, part, element, rels, slide)?,
                 "AlternateContent" => {
                     let choice = element
@@ -368,7 +386,9 @@ impl Renderer {
 
     fn graphic_frame(
         &mut self,
-        _zip: &mut ZipArchive<Cursor<&[u8]>>,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        part: &str,
+        rels: &HashMap<String, ooxml::Relationship>,
         frame: &Element,
         slide: &mut Slide,
     ) -> Result<(), ConvertError> {
@@ -405,8 +425,53 @@ impl Renderer {
                 slide.blocks.push(markdown_table(&rows));
             }
         }
-        if find_element(frame, "chart").is_some() {
-            self.charts += 1;
+        if let Some(chart) = find_element(frame, "chart") {
+            let rel_id = chart.attr("r:id").or_else(|| chart.attr_local("id"));
+            let target = rel_id
+                .and_then(|id| rels.get(id))
+                .and_then(|rel| ooxml::resolve_target(part, &rel.target));
+            let mut extracted = false;
+            if let Some(chart_part) = target
+                && let Some(xml) =
+                    ooxml::part_text(zip, &chart_part).map_err(|error| invalid(&error))?
+                && let Ok(info) = parse_chart(&xml)
+            {
+                let path = format!("charts/chart_{}.json", self.chart_paths.len() + 1);
+                let label = info
+                    .title
+                    .clone()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| {
+                        if info.chart_type.is_empty() {
+                            "chart".to_string()
+                        } else {
+                            info.chart_type.clone()
+                        }
+                    });
+                let body = json!({
+                    "schema_version": 1,
+                    "type": info.chart_type,
+                    "title": info.title,
+                    "series": info.series,
+                    "render": "unavailable",
+                });
+                let mut bytes = serde_json::to_vec_pretty(&body).map_err(|error| {
+                    invalid(&format!("could not build chart JSON: {error}"))
+                })?;
+                bytes.push(b'\n');
+                slide
+                    .blocks
+                    .push(format!("Chart: {label} ([data]({path}))"));
+                self.chart_files.push(OutputFile {
+                    path: path.clone(),
+                    bytes,
+                });
+                self.chart_paths.push(path);
+                extracted = true;
+            }
+            if !extracted {
+                self.chart_failures += 1;
+            }
         }
         if find_element(frame, "oleObj").is_some() {
             self.embedded += 1;

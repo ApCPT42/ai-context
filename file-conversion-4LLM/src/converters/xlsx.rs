@@ -6,6 +6,7 @@ use quick_xml::events::{BytesEnd, BytesStart, Event};
 use serde_json::{Value, json};
 use zip::ZipArchive;
 
+use super::charts::parse_chart;
 use crate::converters::{Converted, OutputFile, artifact, warning};
 use crate::error::ConvertError;
 use crate::staging::sanitize_stem;
@@ -16,7 +17,6 @@ const MAX_XML_PART: u64 = 32 * 1024 * 1024;
 const MAX_IMAGE_PART: u64 = 16 * 1024 * 1024;
 const MAX_SHEET_ROWS: u32 = 100_000;
 const MAX_SHEET_COLUMNS: u32 = 512;
-const MAX_CACHED_POINTS: usize = 10_000;
 
 const BUILTIN_FORMATS: &[&str] = &[
     // 0-8
@@ -276,7 +276,11 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
                                     findings.missing_charts += 1;
                                     continue;
                                 };
-                                let info = parse_chart(&xml)?;
+                                let info = parse_chart(&xml).map_err(|error| {
+                                    invalid_xlsx(&format!(
+                                        "chart XML is not valid: {error}"
+                                    ))
+                                })?;
                                 if info.cached_truncated {
                                     chart_cache_truncated = true;
                                 }
@@ -1174,132 +1178,6 @@ fn parse_drawing(xml: &str) -> Result<Vec<DrawingItem>, ConvertError> {
     }
 
     Ok(items)
-}
-
-struct ChartInfo {
-    chart_type: String,
-    title: Option<String>,
-    series: Vec<Value>,
-    cached_truncated: bool,
-}
-
-fn parse_chart(xml: &str) -> Result<ChartInfo, ConvertError> {
-    let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
-    let mut chart_type = String::new();
-    let mut title = None;
-    let mut title_buffer = String::new();
-    let mut in_title = false;
-    let mut series: Vec<Value> = Vec::new();
-    let mut current: Option<ChartSeries> = None;
-    let mut in_tx = false;
-    let mut in_cat = false;
-    let mut in_val = false;
-    let mut in_cache = false;
-    let mut cached_truncated = false;
-
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(event)) | Ok(Event::Empty(event)) => {
-                let name = local_name(&event);
-                match name.as_str() {
-                    "barChart" | "bar3DChart" | "lineChart" | "line3DChart" | "pieChart"
-                    | "pie3DChart" | "doughnutChart" | "scatterChart" | "areaChart"
-                    | "area3DChart" | "radarChart" | "bubbleChart" | "surfaceChart"
-                    | "surface3DChart" | "stockChart" | "ofPieChart" => {
-                        if chart_type.is_empty() {
-                            chart_type = name.trim_end_matches("Chart").to_ascii_lowercase();
-                        }
-                    }
-                    "title" => {
-                        in_title = true;
-                        title_buffer.clear();
-                    }
-                    "ser" => current = Some(ChartSeries::default()),
-                    "tx" => in_tx = true,
-                    "cat" => in_cat = true,
-                    "val" => in_val = true,
-                    "numCache" | "strCache" => in_cache = true,
-                    _ => {}
-                }
-            }
-            Ok(Event::Text(event)) => {
-                let text = event
-                    .unescape()
-                    .map_err(|error| invalid_xlsx(&error.to_string()))?;
-                if in_title {
-                    title_buffer.push_str(&text);
-                }
-                if let Some(series) = current.as_mut() {
-                    if in_tx && series.name_ref.is_none() {
-                        series.name_ref = Some(text.trim().to_string());
-                    } else if in_cat && series.category_ref.is_none() {
-                        series.category_ref = Some(text.trim().to_string());
-                    } else if in_val && in_cache {
-                        if series.cached.len() < MAX_CACHED_POINTS {
-                            series.cached.push(text.trim().to_string());
-                        } else {
-                            cached_truncated = true;
-                        }
-                    } else if in_val && series.value_ref.is_none() {
-                        series.value_ref = Some(text.trim().to_string());
-                    }
-                }
-            }
-            Ok(Event::End(event)) => {
-                let name = end_name(&event);
-                match name.as_str() {
-                    "title" => {
-                        in_title = false;
-                        let text = title_buffer.trim();
-                        if !text.is_empty() && title.is_none() {
-                            title = Some(text.to_string());
-                        }
-                    }
-                    "ser" => {
-                        if let Some(item) = current.take() {
-                            series_json_push(&mut series, item);
-                        }
-                    }
-                    "tx" => in_tx = false,
-                    "cat" => in_cat = false,
-                    "val" => {
-                        in_val = false;
-                        in_cache = false;
-                    }
-                    "numCache" | "strCache" => in_cache = false,
-                    _ => {}
-                }
-            }
-            Ok(Event::Eof) => break,
-            Ok(_) => {}
-            Err(error) => return Err(invalid_xlsx(&error.to_string())),
-        }
-    }
-
-    Ok(ChartInfo {
-        chart_type,
-        title,
-        series,
-        cached_truncated,
-    })
-}
-
-fn series_json_push(list: &mut Vec<Value>, current: ChartSeries) {
-    list.push(json!({
-        "name_ref": current.name_ref,
-        "category_ref": current.category_ref,
-        "value_ref": current.value_ref,
-        "cached": current.cached,
-    }));
-}
-
-#[derive(Default)]
-struct ChartSeries {
-    name_ref: Option<String>,
-    category_ref: Option<String>,
-    value_ref: Option<String>,
-    cached: Vec<String>,
 }
 
 fn display_number(raw: &str, format: &str, date1904: bool) -> (String, bool) {

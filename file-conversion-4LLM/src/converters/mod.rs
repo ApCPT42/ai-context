@@ -2,6 +2,7 @@ use crate::detector::Format;
 use crate::error::ConvertError;
 use crate::manifest::{Artifact, Warning};
 
+pub(crate) mod charts;
 pub(crate) mod csv;
 pub(crate) mod doc;
 pub(crate) mod docx;
