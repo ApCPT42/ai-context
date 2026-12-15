@@ -23,8 +23,12 @@ setiap paket.
 - Sel tabel gabungan ditulis sebagai sel terpisah. Kolom berikutnya tetap pada
   posisinya, dan sel gabungan menjadi sel kosong. Peringatan:
   `MERGED_CELLS_FLATTENED`.
-- Catatan kaki, catatan akhir, komentar, macro, tabel bersarang, dan objek
-  tertanam tidak diekstrak. Peringatan sesuai jenisnya.
+- Catatan kaki dan catatan akhir diekstrak ke bagian `## Footnotes` dan
+  `## Endnotes`. Setiap catatan memakai penanda `[^n]` pada teks dan baris
+  `[^n]: isi` di bagian akhir. Catatan tanpa rujukan di teks tidak diekstrak
+  dan diberi peringatan `NOTES_NOT_EXTRACTED`.
+- Komentar, macro, tabel bersarang, dan objek tertanam tidak diekstrak.
+  Peringatan sesuai jenisnya.
 - Gambar disalin ke `images/`. Teks alternatif dipakai bila ada.
 
 ## Batas PDF
@@ -79,3 +83,5 @@ setiap paket.
 - Nama kategori chart (misalnya `Q1`, `Q2`) sekarang ikut tersimpan di JSON.
 - Chart scatter sekarang menyimpan nilai sumbu X sebagai kategori dan sumbu Y
   sebagai nilai. Sebelumnya daftar seri kosong.
+- Catatan kaki dan catatan akhir DOCX sekarang ditulis ke Markdown dengan
+  penanda `[^n]`. Sebelumnya hanya ada peringatan dan isi catatan hilang.

@@ -29,14 +29,18 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         .map_err(|error| invalid(&error))?;
     let macro_present = zip.file_names().any(|name| name == "word/vbaProject.bin");
     let comments_present = zip.file_names().any(|name| name == "word/comments.xml");
-    let footnotes = count_notes(&mut zip, "word/footnotes.xml", "footnotes", "footnote")?;
-    let endnotes = count_notes(&mut zip, "word/endnotes.xml", "endnotes", "endnote")?;
+    let footnotes = read_notes(&mut zip, "word/footnotes.xml", "footnotes", "footnote")?;
+    let endnotes = read_notes(&mut zip, "word/endnotes.xml", "endnotes", "endnote")?;
 
     let mut renderer = Renderer {
         styles,
         style_numbering,
         numbering,
         rels,
+        footnotes,
+        endnotes,
+        note_numbers: HashMap::new(),
+        note_order: Vec::new(),
         media: MediaStore::default(),
         blocks: Vec::new(),
         paragraphs: 0,
@@ -104,21 +108,38 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             "The document has comments; this stage does not extract them.",
         ));
     }
-    if footnotes + endnotes > 0 {
+    let footnote_lines = note_lines(&renderer, true);
+    let endnote_lines = note_lines(&renderer, false);
+    let extracted_notes = footnote_lines.len() + endnote_lines.len();
+    let remaining_notes =
+        renderer.footnotes.len() + renderer.endnotes.len() - extracted_notes;
+    if remaining_notes > 0 {
         warnings.push(warning(
             "NOTES_NOT_EXTRACTED",
             &format!(
-                "{} footnote(s) and {} endnote(s) were not extracted.",
-                footnotes, endnotes
+                "{remaining_notes} note(s) were not extracted because the body text has no reference to them."
             ),
         ));
     }
 
-    let content = if renderer.blocks.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", renderer.blocks.join("\n\n"))
-    };
+    let mut content = renderer.blocks.join("\n\n");
+    if !footnote_lines.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str("## Footnotes\n\n");
+        content.push_str(&footnote_lines.join("\n\n"));
+    }
+    if !endnote_lines.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str("## Endnotes\n\n");
+        content.push_str(&endnote_lines.join("\n\n"));
+    }
+    if !content.is_empty() {
+        content.push('\n');
+    }
     if content.trim().is_empty() {
         warnings.push(warning(
             "NO_TEXT",
@@ -150,6 +171,13 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     if renderer.charts > 0 {
         summary.push(format!("Charts not extracted: {}.", renderer.charts));
     }
+    if extracted_notes > 0 {
+        summary.push(format!(
+            "Footnotes extracted: {}, endnotes extracted: {}.",
+            footnote_lines.len(),
+            endnote_lines.len()
+        ));
+    }
 
     Ok(Converted {
         files,
@@ -164,6 +192,10 @@ struct Renderer {
     style_numbering: HashMap<String, (String, usize)>,
     numbering: HashMap<String, Vec<bool>>,
     rels: HashMap<String, ooxml::Relationship>,
+    footnotes: HashMap<String, String>,
+    endnotes: HashMap<String, String>,
+    note_numbers: HashMap<(bool, String), usize>,
+    note_order: Vec<(bool, String)>,
     media: MediaStore,
     blocks: Vec<String>,
     paragraphs: usize,
@@ -358,6 +390,20 @@ impl Renderer {
                     _ => out.push_str(&text),
                 }
             }
+            "footnoteReference" => {
+                if let Some(id) = element.attr("id")
+                    && let Some(number) = self.note_marker(true, id)
+                {
+                    out.push_str(&format!("[^{number}]"));
+                }
+            }
+            "endnoteReference" => {
+                if let Some(id) = element.attr("id")
+                    && let Some(number) = self.note_marker(false, id)
+                {
+                    out.push_str(&format!("[^{number}]"));
+                }
+            }
             "drawing" | "pict" | "object" => self.drawing(zip, element, out)?,
             "txbxContent" => {
                 let text = self.inline(zip, element)?;
@@ -517,6 +563,28 @@ impl Renderer {
         Ok(())
     }
 
+    /// Number a note the first time its reference appears. A repeated
+    /// reference keeps the first number.
+    fn note_marker(&mut self, footnote: bool, id: &str) -> Option<usize> {
+        let present = if footnote {
+            self.footnotes.contains_key(id)
+        } else {
+            self.endnotes.contains_key(id)
+        };
+        if !present {
+            return None;
+        }
+
+        let key = (footnote, id.to_string());
+        if let Some(number) = self.note_numbers.get(&key) {
+            return Some(*number);
+        }
+        let number = self.note_numbers.len() + 1;
+        self.note_numbers.insert(key.clone(), number);
+        self.note_order.push(key);
+        Some(number)
+    }
+
     fn heading_level(&self, style_id: Option<&str>) -> Option<usize> {
         let id = style_id?;
         let name = self
@@ -556,27 +624,70 @@ fn collapse_whitespace(value: &str) -> String {
         .join(" ")
 }
 
-fn count_notes(
+/// Read footnote or endnote text by id. Separator entries (ids -1 and 0)
+/// and notes without text are skipped.
+fn read_notes(
     zip: &mut ZipArchive<Cursor<&[u8]>>,
     part: &str,
     container: &str,
     entry: &str,
-) -> Result<usize, ConvertError> {
+) -> Result<HashMap<String, String>, ConvertError> {
     let Some(xml) = ooxml::part_text(zip, part).map_err(|error| invalid(&error))? else {
-        return Ok(0);
+        return Ok(HashMap::new());
     };
     let root = xmltree::parse(&xml)
         .map_err(|error| invalid(&format!("{part} is not valid XML: {error}")))?;
     let Some(notes) = root.child(container) else {
-        return Ok(0);
+        return Ok(HashMap::new());
     };
-    Ok(notes
-        .children_named(entry)
-        .filter(|note| {
-            let id = note.attr("id").unwrap_or_default();
-            !matches!(id, "-1" | "0") && !note.text().trim().is_empty()
-        })
-        .count())
+
+    let mut result = HashMap::new();
+    for note in notes.children_named(entry) {
+        let id = note.attr("id").unwrap_or_default();
+        if matches!(id, "-1" | "0") {
+            continue;
+        }
+        let mut paragraphs = Vec::new();
+        for paragraph in note.children_named("p") {
+            let text = collapse_whitespace(&paragraph.text());
+            if !text.is_empty() {
+                paragraphs.push(text);
+            }
+        }
+        let text = if paragraphs.is_empty() {
+            collapse_whitespace(&note.text())
+        } else {
+            paragraphs.join(" ")
+        };
+        if !text.is_empty() {
+            result.insert(id.to_string(), text);
+        }
+    }
+    Ok(result)
+}
+
+/// Markdown footnote lines for the notes that the body references, in the
+/// order the references appear.
+fn note_lines(renderer: &Renderer, footnote: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    for key in &renderer.note_order {
+        if key.0 != footnote {
+            continue;
+        }
+        let Some(number) = renderer.note_numbers.get(key) else {
+            continue;
+        };
+        let text = if footnote {
+            renderer.footnotes.get(&key.1)
+        } else {
+            renderer.endnotes.get(&key.1)
+        };
+        let Some(text) = text else {
+            continue;
+        };
+        lines.push(format!("[^{number}]: {text}"));
+    }
+    lines
 }
 
 struct StyleEntry {
@@ -736,6 +847,10 @@ mod tests {
             style_numbering: HashMap::new(),
             numbering: HashMap::new(),
             rels: HashMap::new(),
+            footnotes: HashMap::new(),
+            endnotes: HashMap::new(),
+            note_numbers: HashMap::new(),
+            note_order: Vec::new(),
             media: MediaStore::default(),
             blocks: Vec::new(),
             paragraphs: 0,

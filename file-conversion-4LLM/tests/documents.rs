@@ -116,6 +116,20 @@ fn docx_with_notes() -> Vec<u8> {
     ])
 }
 
+fn docx_with_unreferenced_note() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body><w:p><w:r><w:t>Halo</w:t></w:r></w:p></w:body>
+</w:document>"#;
+    let footnotes = r#"<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:footnote w:id="1"><w:p><w:r><w:t>Tanpa rujukan</w:t></w:r></w:p></w:footnote>
+</w:footnotes>"#;
+
+    package_bytes(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/footnotes.xml", footnotes.as_bytes()),
+    ])
+}
+
 fn docx_with_empty_notes() -> Vec<u8> {
     let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
 <w:body><w:p><w:r><w:t>Halo</w:t></w:r></w:p></w:body>
@@ -289,7 +303,7 @@ fn converts_docx_to_markdown_tables_and_images() {
 }
 
 #[test]
-fn docx_notes_are_reported() {
+fn docx_notes_are_extracted_into_markdown() {
     let root = TempRoot::new("docx-notes");
     let output = root.output();
     let source = root.file("bercatatan.docx", &docx_with_notes());
@@ -302,17 +316,53 @@ fn docx_notes_are_reported() {
     .unwrap();
 
     let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
-    assert!(content.contains("Halo"), "{content}");
+    assert!(content.contains("Halo[^1][^2]"), "{content}");
+    assert!(
+        content.contains("## Footnotes\n\n[^1]: Catatan kaki"),
+        "{content}"
+    );
+    assert!(
+        content.contains("## Endnotes\n\n[^2]: Catatan akhir"),
+        "{content}"
+    );
 
     let manifest = read_manifest(&outcome.package_dir);
     assert_eq!(manifest.source.format, "docx");
+    assert_eq!(manifest.status, Status::Success);
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "NOTES_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn docx_unreferenced_note_is_reported() {
+    let root = TempRoot::new("docx-note-no-ref");
+    let output = root.output();
+    let source = root.file("tanparujukan.docx", &docx_with_unreferenced_note());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-note-no-ref",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(!content.contains("Tanpa rujukan"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
     assert_eq!(manifest.status, Status::Partial);
     assert!(
         manifest
             .warnings
             .iter()
             .any(|warning| warning.code == "NOTES_NOT_EXTRACTED"
-                && warning.message.contains("1 footnote(s) and 1 endnote(s)")),
+                && warning.message.contains("1 note(s)")),
         "{:?}",
         manifest.warnings
     );
