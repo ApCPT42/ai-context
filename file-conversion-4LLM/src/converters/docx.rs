@@ -92,9 +92,9 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     }
     if renderer.nested_tables > 0 {
         warnings.push(warning(
-            "NESTED_TABLE_SKIPPED",
+            "NESTED_TABLE_FLATTENED",
             &format!(
-                "{} nested table(s) were not extracted; the outer table is kept.",
+                "{} nested table(s) were flattened into the containing cell; their table structure is not kept.",
                 renderer.nested_tables
             ),
         ));
@@ -313,7 +313,21 @@ impl Renderer {
         zip: &mut ZipArchive<Cursor<&[u8]>>,
         table: &Element,
     ) -> Result<(), ConvertError> {
-        let mut rows: Vec<Vec<String>> = Vec::new();
+        let rows = self.table_rows(zip, table, 0)?;
+        if !rows.is_empty() {
+            self.tables += 1;
+            self.blocks.push(markdown_table(&rows));
+        }
+        Ok(())
+    }
+
+    fn table_rows(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        table: &Element,
+        depth: usize,
+    ) -> Result<Vec<Vec<String>>, ConvertError> {
+        let mut rows = Vec::new();
         for row in table.children_named("tr") {
             let mut cells = Vec::new();
             for cell in row.children_named("tc") {
@@ -330,26 +344,7 @@ impl Renderer {
                     .and_then(|value| value.parse::<usize>().ok())
                     .unwrap_or(1)
                     .max(1);
-                let mut text = String::new();
-                for node in &cell.children {
-                    let Node::Element(element) = node else {
-                        continue;
-                    };
-                    match element.name.as_str() {
-                        "p" => {
-                            let value = collapse_whitespace(&self.inline(zip, element)?);
-                            if !value.is_empty() {
-                                if !text.is_empty() {
-                                    text.push(' ');
-                                }
-                                text.push_str(&value);
-                            }
-                        }
-                        "tbl" => self.nested_tables += 1,
-                        _ => {}
-                    }
-                }
-                cells.push(text);
+                cells.push(self.cell_text(zip, cell, depth)?);
                 // A merged cell covers several grid columns. Keep the extra
                 // columns empty so later cells stay in their own column.
                 for _ in 1..span {
@@ -360,11 +355,65 @@ impl Renderer {
                 rows.push(cells);
             }
         }
-        if !rows.is_empty() {
-            self.tables += 1;
-            self.blocks.push(markdown_table(&rows));
+        Ok(rows)
+    }
+
+    /// Read one table cell. A nested table becomes extra lines in the same
+    /// cell so its text is kept even though Markdown tables cannot nest.
+    fn cell_text(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        cell: &Element,
+        depth: usize,
+    ) -> Result<String, ConvertError> {
+        let mut parts: Vec<String> = Vec::new();
+        let mut paragraph_text = String::new();
+        let mut has_nested = false;
+        for node in &cell.children {
+            let Node::Element(element) = node else {
+                continue;
+            };
+            match element.name.as_str() {
+                "p" => {
+                    let value = collapse_whitespace(&self.inline(zip, element)?);
+                    if !value.is_empty() {
+                        if !paragraph_text.is_empty() {
+                            paragraph_text.push(' ');
+                        }
+                        paragraph_text.push_str(&value);
+                    }
+                }
+                "tbl" => {
+                    self.nested_tables += 1;
+                    let rendered = if depth >= MAX_TABLE_DEPTH {
+                        collapse_whitespace(&element.text())
+                    } else {
+                        let rows = self.table_rows(zip, element, depth + 1)?;
+                        rows.iter()
+                            .filter(|row| row.iter().any(|cell| !cell.trim().is_empty()))
+                            .map(|row| row.join(" | "))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    };
+                    if !rendered.is_empty() {
+                        if !paragraph_text.is_empty() {
+                            parts.push(std::mem::take(&mut paragraph_text));
+                        }
+                        parts.push(rendered);
+                        has_nested = true;
+                    }
+                }
+                _ => {}
+            }
         }
-        Ok(())
+        if !paragraph_text.is_empty() {
+            parts.push(paragraph_text);
+        }
+        if has_nested {
+            Ok(parts.join("\n"))
+        } else {
+            Ok(parts.join(" "))
+        }
     }
 
     fn inline(
@@ -650,6 +699,10 @@ impl Renderer {
         Some(level.clamp(1, 6))
     }
 }
+
+/// Stop expanding nested table structure beyond this depth. Deeper tables
+/// keep their text as one flattened line.
+const MAX_TABLE_DEPTH: usize = 8;
 
 fn is_on(element: &Element) -> bool {
     match element.attr("val") {

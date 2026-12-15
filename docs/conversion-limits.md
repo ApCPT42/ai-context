@@ -31,8 +31,10 @@ setiap paket.
   `[^c1]`, `[^c2]`, dan seterusnya pada teks, dengan baris
   `[^c1]: Nama: isi` di bagian akhir. Komentar tanpa rujukan di teks tidak
   diekstrak dan diberi peringatan `COMMENTS_NOT_EXTRACTED`.
-- Macro, tabel bersarang, dan objek tertanam tidak diekstrak. Peringatan sesuai
-  jenisnya.
+- Tabel bersarang ditulis sebagai teks di dalam sel induk. Baris dipisah
+  `<br>` dan sel dipisah `\|` (pipe yang di-escape). Struktur tabel bersarang
+  tidak dipertahankan. Peringatan: `NESTED_TABLE_FLATTENED`.
+- Macro dan objek tertanam tidak diekstrak. Peringatan sesuai jenisnya.
 - Gambar disalin ke `images/`. Teks alternatif dipakai bila ada.
 
 ## Batas PDF
@@ -62,6 +64,9 @@ setiap paket.
   `CHART_RENDER_UNAVAILABLE`.
 - Chart yang tidak dapat dibaca ditandai `CHARTS_NOT_EXTRACTED`. Teks di slide
   tetap ada.
+- Komentar slide diekstrak ke bagian `### Comments`, dengan format
+  `- Nama: isi`. Komentar dengan format yang belum didukung tetap diberi
+  peringatan `COMMENTS_NOT_EXTRACTED`.
 - Teks, bullet, tabel, gambar, dan catatan pembicara diekstrak.
 - Satu file Markdown ditulis per slide di `slides/`.
 
@@ -94,3 +99,7 @@ setiap paket.
 - Konversi `.doc` sekarang memakai profil LibreOffice sementara tanpa cek update
   dan menunggu file DOCX selesai ditulis. Sebelumnya konversi bisa gagal atau
   menunggu lama saat LibreOffice lain sedang berjalan.
+- Tabel bersarang DOCX sekarang diekstrak sebagai teks di dalam sel induk.
+  Sebelumnya hanya ada peringatan dan isi tabel hilang.
+- Komentar PPTX sekarang ditulis ke bagian `### Comments` pada Markdown slide.
+  Sebelumnya hanya ada peringatan dan isi komentar hilang.

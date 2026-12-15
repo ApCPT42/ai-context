@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 use serde_json::json;
@@ -14,6 +14,13 @@ use crate::xmltree::{self, Element, Node};
 pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     let mut zip = ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| invalid(&format!("file is not a readable ZIP archive: {error}")))?;
+    let comment_parts: Vec<String> = zip
+        .file_names()
+        .filter(|name| name.starts_with("ppt/comments/"))
+        .map(str::to_string)
+        .collect();
+    let comment_authors = read_comment_authors(&mut zip)?;
+    let mut extracted_comment_parts = HashSet::new();
 
     let presentation_xml = ooxml::part_text(&mut zip, "ppt/presentation.xml")
         .map_err(|error| invalid(&error))?
@@ -77,6 +84,19 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             slide.notes = read_notes(&mut zip, &notes_part)?;
         }
 
+        for rel in slide_rels.values() {
+            if !rel.kind.ends_with("/comments") {
+                continue;
+            }
+            let Some(comment_part) = ooxml::resolve_target(part, &rel.target) else {
+                continue;
+            };
+            if let Some(comments) = read_comments(&mut zip, &comment_part, &comment_authors)? {
+                slide.comments = comments;
+                extracted_comment_parts.insert(comment_part);
+            }
+        }
+
         renderer.slides.push(slide);
     }
 
@@ -135,10 +155,16 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             "The presentation contains macros. They were not read or run.",
         ));
     }
-    if zip.file_names().any(|name| name.starts_with("ppt/comments/")) {
+    let remaining_comments = comment_parts
+        .iter()
+        .filter(|part| !extracted_comment_parts.contains(*part))
+        .count();
+    if remaining_comments > 0 {
         warnings.push(warning(
             "COMMENTS_NOT_EXTRACTED",
-            "The presentation has comments; this stage does not extract them.",
+            &format!(
+                "{remaining_comments} comment part(s) could not be extracted."
+            ),
         ));
     }
 
@@ -164,6 +190,13 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             markdown.push_str("\n### Notes\n\n");
             markdown.push_str(&slide.notes.join("\n\n"));
             markdown.push('\n');
+            text_found = true;
+        }
+        if !slide.comments.is_empty() {
+            markdown.push_str("\n### Comments\n\n");
+            for comment in &slide.comments {
+                markdown.push_str(&format!("- {comment}\n"));
+            }
             text_found = true;
         }
 
@@ -212,12 +245,20 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         ));
     }
 
-    let summary = vec![format!(
+    let comment_count: usize = renderer
+        .slides
+        .iter()
+        .map(|slide| slide.comments.len())
+        .sum();
+    let mut summary = vec![format!(
         "Presentation: {} slides, {} images, {} charts.",
         renderer.slides.len(),
         images.len(),
         chart_count
     )];
+    if comment_count > 0 {
+        summary.push(format!("Slide comments extracted: {comment_count}."));
+    }
 
     Ok(Converted {
         files,
@@ -232,6 +273,7 @@ struct Slide {
     title: Option<String>,
     blocks: Vec<String>,
     notes: Vec<String>,
+    comments: Vec<String>,
 }
 
 struct Renderer {
@@ -592,6 +634,87 @@ fn read_notes(
         }
     }
     Ok(lines)
+}
+
+fn read_comment_authors(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+) -> Result<HashMap<String, String>, ConvertError> {
+    let Some(xml) = ooxml::part_text(zip, "ppt/commentAuthors.xml").map_err(|error| invalid(&error))?
+    else {
+        return Ok(HashMap::new());
+    };
+    let root = xmltree::parse(&xml)
+        .map_err(|error| invalid(&format!("comment authors are not valid XML: {error}")))?;
+    let Some(list) = root.child("cmAuthorLst") else {
+        return Ok(HashMap::new());
+    };
+    let mut authors = HashMap::new();
+    for author in list.children_named("cmAuthor") {
+        let Some(id) = author.attr("id") else {
+            continue;
+        };
+        let name = author
+            .attr("name")
+            .map(collapse_whitespace)
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                author
+                    .attr("initials")
+                    .map(collapse_whitespace)
+                    .filter(|value| !value.is_empty())
+            });
+        if let Some(name) = name {
+            authors.insert(id.to_string(), name);
+        }
+    }
+    Ok(authors)
+}
+
+/// Read legacy slide comments. Returns `None` for a part this stage does not
+/// understand, so the caller can keep a warning for it.
+fn read_comments(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    part: &str,
+    authors: &HashMap<String, String>,
+) -> Result<Option<Vec<String>>, ConvertError> {
+    let Some(xml) = ooxml::part_text(zip, part).map_err(|error| invalid(&error))? else {
+        return Ok(None);
+    };
+    let root = xmltree::parse(&xml)
+        .map_err(|error| invalid(&format!("comments part '{part}' is not valid XML: {error}")))?;
+    let Some(list) = root.child("cmLst") else {
+        return Ok(None);
+    };
+    let entries: Vec<&Element> = list.children_named("cm").collect();
+    if !entries.is_empty() && !entries.iter().any(|entry| entry.child("text").is_some()) {
+        return Ok(None);
+    }
+
+    let mut comments = Vec::new();
+    for entry in entries {
+        let text = entry
+            .children_named("text")
+            .map(|value| collapse_whitespace(&value.text()))
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if text.is_empty() {
+            continue;
+        }
+        let author = entry
+            .attr("authorId")
+            .and_then(|id| authors.get(id))
+            .cloned();
+        comments.push(match author {
+            Some(author) => format!("{author}: {text}"),
+            None => text,
+        });
+    }
+    Ok(Some(comments))
+}
+
+fn collapse_whitespace(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn find_element<'a>(element: &'a Element, name: &str) -> Option<&'a Element> {

@@ -217,6 +217,30 @@ fn docx_with_merged_table_cell() -> Vec<u8> {
     package_bytes(&[("word/document.xml", document.as_bytes())])
 }
 
+fn docx_with_nested_table() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body><w:tbl>
+  <w:tr>
+    <w:tc><w:p><w:r><w:t>Kelompok</w:t></w:r></w:p></w:tc>
+    <w:tc><w:p><w:r><w:t>Total</w:t></w:r></w:p></w:tc>
+  </w:tr>
+  <w:tr>
+    <w:tc>
+      <w:p><w:r><w:t>Rincian</w:t></w:r></w:p>
+      <w:tbl>
+        <w:tr><w:tc><w:p><w:r><w:t>Komponen</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Nilai</w:t></w:r></w:p></w:tc></w:tr>
+        <w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>10</w:t></w:r></w:p></w:tc></w:tr>
+      </w:tbl>
+      <w:p><w:r><w:t>Selesai</w:t></w:r></w:p>
+    </w:tc>
+    <w:tc><w:p><w:r><w:t>10</w:t></w:r></w:p></w:tc>
+  </w:tr>
+</w:tbl></w:body>
+</w:document>"#;
+
+    package_bytes(&[("word/document.xml", document.as_bytes())])
+}
+
 fn docx_with_adjacent_bold_and_italic_runs() -> Vec<u8> {
     let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
 <w:body>
@@ -260,6 +284,59 @@ fn pptx_with_chart() -> Vec<u8> {
         ("ppt/slides/slide1.xml", slide.as_bytes()),
         ("ppt/slides/_rels/slide1.xml.rels", slide_rels.as_bytes()),
         ("ppt/charts/chart1.xml", chart.as_bytes()),
+    ])
+}
+
+fn pptx_with_comments() -> Vec<u8> {
+    let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
+</p:presentation>"#;
+    let presentation_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>"#;
+    let slide = r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Rencana</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+</p:sld>"#;
+    let slide_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments/comment1.xml"/>
+</Relationships>"#;
+    let authors = r#"<p:cmAuthorLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+<p:cmAuthor id="0" name="Ana" initials="A" lastIdx="1" clrIdx="0"/>
+</p:cmAuthorLst>"#;
+    let comments = r#"<p:cmLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+<p:cm authorId="0" dt="2026-12-15T09:00:00Z" idx="1"><p:pos x="10" y="10"/><p:text>Perlu dicek</p:text></p:cm>
+<p:cm authorId="1" dt="2026-12-15T09:01:00Z" idx="1"><p:pos x="20" y="20"/><p:text>Tanpa penulis</p:text></p:cm>
+</p:cmLst>"#;
+
+    package_bytes(&[
+        ("ppt/presentation.xml", presentation.as_bytes()),
+        ("ppt/_rels/presentation.xml.rels", presentation_rels.as_bytes()),
+        ("ppt/slides/slide1.xml", slide.as_bytes()),
+        ("ppt/slides/_rels/slide1.xml.rels", slide_rels.as_bytes()),
+        ("ppt/commentAuthors.xml", authors.as_bytes()),
+        ("ppt/comments/comment1.xml", comments.as_bytes()),
+    ])
+}
+
+fn pptx_with_unlinked_comment_part() -> Vec<u8> {
+    let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
+</p:presentation>"#;
+    let presentation_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>"#;
+    let slide = r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Rencana</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+</p:sld>"#;
+    let comments = r#"<p:cmLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+<p:cm authorId="0" idx="1"><p:text>Tidak ditautkan</p:text></p:cm>
+</p:cmLst>"#;
+
+    package_bytes(&[
+        ("ppt/presentation.xml", presentation.as_bytes()),
+        ("ppt/_rels/presentation.xml.rels", presentation_rels.as_bytes()),
+        ("ppt/slides/slide1.xml", slide.as_bytes()),
+        ("ppt/comments/comment1.xml", comments.as_bytes()),
     ])
 }
 
@@ -523,6 +600,46 @@ fn docx_merged_cell_keeps_the_next_columns() {
 }
 
 #[test]
+fn docx_nested_table_is_flattened_into_the_cell() {
+    let root = TempRoot::new("docx-nested-table");
+    let output = root.output();
+    let source = root.file("bersarang.docx", &docx_with_nested_table());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-nested-table",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(
+        content.contains("Rincian<br>Komponen \\| Nilai<br>A \\| 10<br>Selesai"),
+        "{content}"
+    );
+    assert!(content.contains("| Kelompok | Total |"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "NESTED_TABLE_FLATTENED"
+                && warning.message.contains("1 nested table(s)")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "NESTED_TABLE_SKIPPED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
 fn docx_emphasis_markers_do_not_touch() {
     let root = TempRoot::new("docx-emphasis");
     let output = root.output();
@@ -570,6 +687,68 @@ fn pptx_chart_data_is_extracted() {
         .warnings
         .iter()
         .any(|warning| warning.code == "CHART_RENDER_UNAVAILABLE"));
+}
+
+#[test]
+fn pptx_comments_are_extracted_into_slide_markdown() {
+    let root = TempRoot::new("pptx-comments");
+    let output = root.output();
+    let source = root.file("komentar.pptx", &pptx_with_comments());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pptx-comments",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("## Rencana"), "{content}");
+    assert!(content.contains("### Comments"), "{content}");
+    assert!(content.contains("- Ana: Perlu dicek"), "{content}");
+    assert!(content.contains("- Tanpa penulis"), "{content}");
+    let slide = fs::read_to_string(outcome.package_dir.join("slides/slide_01.md")).unwrap();
+    assert!(slide.contains("- Ana: Perlu dicek"), "{slide}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success);
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "COMMENTS_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn pptx_unlinked_comment_part_is_reported() {
+    let root = TempRoot::new("pptx-comments-unlinked");
+    let output = root.output();
+    let source = root.file("komentar-lain.pptx", &pptx_with_unlinked_comment_part());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pptx-comments-unlinked",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(!content.contains("Tidak ditautkan"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "COMMENTS_NOT_EXTRACTED"
+                && warning.message.contains("1 comment part(s)")),
+        "{:?}",
+        manifest.warnings
+    );
 }
 
 #[test]
