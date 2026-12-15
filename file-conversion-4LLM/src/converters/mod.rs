@@ -7,6 +7,7 @@ pub(crate) mod csv;
 pub(crate) mod doc;
 pub(crate) mod docx;
 pub(crate) mod html;
+pub(crate) mod image;
 pub(crate) mod json;
 pub(crate) mod odt;
 pub(crate) mod pdf;
@@ -48,7 +49,9 @@ pub(crate) fn convert(
         | Format::Pptx
         | Format::Pdf
         | Format::Rtf
-        | Format::Odt => Err(ConvertError::UnsupportedFormat {
+        | Format::Odt
+        | Format::Png
+        | Format::Jpg => Err(ConvertError::UnsupportedFormat {
             extension: format.as_str().to_string(),
         }),
     }

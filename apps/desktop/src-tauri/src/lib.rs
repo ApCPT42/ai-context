@@ -23,6 +23,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::doc_engine_available,
             commands::installed_ocr_packs,
+            commands::scan_conversion_sources,
             commands::start_task,
             commands::cancel_task,
             commands::get_task,

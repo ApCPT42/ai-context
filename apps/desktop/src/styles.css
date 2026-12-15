@@ -397,6 +397,7 @@ code {
 
 .result {
   display: flex;
+  flex-wrap: wrap;
   gap: 10px;
   align-items: flex-start;
   padding: 6px 10px;
@@ -432,6 +433,7 @@ code {
 
 .result-body {
   display: flex;
+  flex: 1;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
@@ -442,9 +444,24 @@ code {
   margin-left: auto;
 }
 
+.result-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 6px;
+  margin-left: auto;
+}
+
 .result-error {
   font-size: 12px;
   color: #8a1c1c;
+  word-break: break-word;
+}
+
+.result-warnings {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: #8a5a12;
   word-break: break-word;
 }
 

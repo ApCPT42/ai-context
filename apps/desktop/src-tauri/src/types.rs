@@ -77,6 +77,13 @@ pub enum FileStatus {
     Failed,
 }
 
+/// One warning from a converted package, shown under its file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileWarning {
+    pub code: String,
+    pub message: String,
+}
+
 /// Per-file outcome, so one bad input cannot hide the rest of the batch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileOutcome {
@@ -91,6 +98,20 @@ pub struct FileOutcome {
     pub code: Option<String>,
     /// Short error text, set only when the file failed.
     pub message: Option<String>,
+    /// Package warnings, set when the package was written.
+    #[serde(default)]
+    pub warnings: Vec<FileWarning>,
+}
+
+/// Result of scanning a folder for supported conversion inputs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceScan {
+    /// Absolute paths to supported files.
+    pub files: Vec<String>,
+    /// Files with unsupported extensions, plus folders that could not be read.
+    pub skipped: usize,
+    /// True when the file limit was reached before the scan finished.
+    pub truncated: bool,
 }
 
 /// One message of the progress stream. Serialized with the `event` tag.

@@ -22,8 +22,8 @@ use tauri::ipc::Channel;
 use crate::profiles::{self, ProfileStore};
 use crate::sql_worker::{self, WorkerControl};
 use crate::types::{
-    ArtifactRef, FileOutcome, FileStatus, IpcError, TaskEvent, TaskKind, TaskPhase, TaskRequest,
-    TaskSnapshot, TaskStatus,
+    ArtifactRef, FileOutcome, FileStatus, FileWarning, IpcError, TaskEvent, TaskKind, TaskPhase,
+    TaskRequest, TaskSnapshot, TaskStatus,
 };
 
 #[cfg(test)]
@@ -447,6 +447,7 @@ fn convert_source(
                 artifact: None,
                 code: Some("source_not_found".to_string()),
                 message: Some("File sumber tidak ditemukan atau bukan file.".to_string()),
+                warnings: Vec::new(),
             },
             None,
         );
@@ -459,6 +460,15 @@ fn convert_source(
     match convert(&request) {
         Ok(outcome) => {
             let partial = outcome.manifest.status == PackageStatus::Partial;
+            let warnings = outcome
+                .manifest
+                .warnings
+                .iter()
+                .map(|warning| FileWarning {
+                    code: warning.code.clone(),
+                    message: truncate(&warning.message, 500),
+                })
+                .collect();
             let artifact = ArtifactRef {
                 kind: if partial {
                     "package_partial".to_string()
@@ -479,6 +489,7 @@ fn convert_source(
                     artifact: Some(artifact.path.clone()),
                     code: None,
                     message: None,
+                    warnings,
                 },
                 Some(artifact),
             )
@@ -491,6 +502,7 @@ fn convert_source(
                 artifact: None,
                 code: Some(error.code().to_string()),
                 message: Some(truncate(&error.to_string(), 500)),
+                warnings: Vec::new(),
             },
             None,
         ),

@@ -1,6 +1,6 @@
 # Batas konversi File Conversion 4LLM
 
-Hasil uji nyata pada 14 Desember 2026 di Windows x64. File uji dibuat dengan
+Hasil uji nyata pada 14-15 Desember 2026 di Windows x64. File uji dibuat dengan
 python-docx, XlsxWriter, python-pptx, dan ekspor PDF LibreOffice. Semua file
 memakai isi yang umum dipakai orang: heading, teks tebal/miring, daftar, tabel,
 gambar, angka, tanggal, formula, chart, dan catatan pembicara.
@@ -10,7 +10,7 @@ gambar, angka, tanggal, formula, chart, dan catatan pembicara.
 | Format | Isi uji | Status | Peringatan |
 | --- | --- | --- | --- |
 | DOCX | Heading, teks tebal/miring, 2 butir daftar, tabel dengan sel gabungan, gambar | Partial | `MERGED_CELLS_FLATTENED` |
-| PDF | 1 halaman dari DOCX, teks, tabel, gambar | Partial | `IMAGES_NOT_EXTRACTED` |
+| PDF | 1 halaman dari DOCX, teks, tabel, gambar | Partial | `LAYOUT_NOT_RECONSTRUCTED` |
 | XLSX | 2 sheet terlihat, 1 sheet tersembunyi, angka, tanggal, 4 formula, gambar, chart | Partial | `CHART_RENDER_UNAVAILABLE` |
 | PPTX | 3 slide, bullet, tabel, gambar, catatan pembicara, chart | Partial | `CHART_RENDER_UNAVAILABLE` |
 
@@ -39,10 +39,17 @@ setiap paket.
 
 ## Batas PDF
 
-- Hanya teks per halaman yang diambil (`## Page 1`, `## Page 2`, dan seterusnya).
-- Gambar tidak diekstrak. Peringatan: `IMAGES_NOT_EXTRACTED`.
+- Teks diambil per halaman (`## Page 1`, `## Page 2`, dan seterusnya).
+- Gambar diekstrak ke `images/`. Gambar JPEG disalin apa adanya; gambar lain
+  dirender menjadi PNG. Daftar gambar ada di `metadata/images.json` dan bagian
+  `## Images` di Markdown. Gambar yang gagal atau melewati batas ukuran diberi
+  peringatan `IMAGES_NOT_EXTRACTED`.
+- Ukuran gambar dicek dari metadata sebelum bitmap dibuat: maksimal 25 juta
+  piksel dan 10.000 piksel per sisi. Bitmap halaman untuk OCR maksimal 6 juta
+  piksel.
 - Tata letak tabel dan kolom tidak dipertahankan. Sel tabel menjadi satu baris
-  teks, misalnya `Wilayah Kuartal Nilai`.
+  teks, misalnya `Wilayah Kuartal Nilai`. Peringatan:
+  `LAYOUT_NOT_RECONSTRUCTED`.
 - Halaman tanpa lapisan teks (scan) butuh paket OCR Windows yang terpasang.
 
 ## Batas XLSX
@@ -50,7 +57,25 @@ setiap paket.
 - Data chart disimpan di `charts/*.json`, termasuk kategori dan nilai cached.
   Gambar chart tidak dirender. Peringatan: `CHART_RENDER_UNAVAILABLE`.
 - Formula memakai nilai cached di file. File yang tidak menyimpan nilai cached
-  (misalnya hasil library) menampilkan `0`.
+  (misalnya hasil library) menampilkan `0`. Shared formula diisi dari sel
+  induknya dengan referensi relatif yang digeser. Jika sel induk tidak ada,
+  peringatan `SHARED_FORMULA_NOT_EXPANDED` muncul.
+- Komentar sel lama diekstrak ke `metadata/comments.json` dan
+  `metadata/workbook.json` (`sheet`, `cell`, `author`, `text`). Komentar model
+  threaded/baru belum didukung dan diberi peringatan `COMMENTS_NOT_EXTRACTED`.
+- Conditional formatting diekstrak ke `metadata/conditional_formatting.json` dan
+  `metadata/workbook.json` per sheet. Isinya jenis aturan, rentang, operator,
+  formula, `cfvo`, warna, prioritas, dan gaya `dxfs` (huruf, isi sel, format
+  angka).
+- Data validation diekstrak ke `metadata/data_validations.json` dan
+  `metadata/workbook.json` per sheet. Isinya jenis, rentang, formula, pesan,
+  dan opsi. Nilai `hide_drop_down` berasal dari `showDropDown="1"` (Excel
+  memakai arti terbalik: 1 berarti dropdown disembunyikan).
+- Aturan conditional formatting atau data validation di dalam `extLst` (format
+  ekstensi Excel) belum diekstrak dan tetap memberi peringatan
+  `CONDITIONAL_FORMATTING_NOT_EXTRACTED` atau `DATA_VALIDATION_NOT_EXTRACTED`.
+- Pivot table belum diekstrak dan tetap memberi peringatan
+  `PIVOT_NOT_EXTRACTED`.
 - Sheet tersembunyi tetap diekstrak. Statusnya ditulis sebagai
   `"state": "hidden"` di `metadata/workbook.json`.
 - Angka mengikuti format tampilan Excel, misalnya `"1,200.50"`. Tanggal memakai
@@ -64,15 +89,54 @@ setiap paket.
   `CHART_RENDER_UNAVAILABLE`.
 - Chart yang tidak dapat dibaca ditandai `CHARTS_NOT_EXTRACTED`. Teks di slide
   tetap ada.
-- Komentar slide diekstrak ke bagian `### Comments`, dengan format
-  `- Nama: isi`. Komentar dengan format yang belum didukung tetap diberi
-  peringatan `COMMENTS_NOT_EXTRACTED`.
+- Komentar slide lama diekstrak ke bagian `### Comments`, dengan format
+  `- Nama: isi`. Komentar model modern dan komentar tanpa bagian yang cocok
+  tetap diberi peringatan `COMMENTS_NOT_EXTRACTED`.
 - Teks, bullet, tabel, gambar, dan catatan pembicara diekstrak.
 - Satu file Markdown ditulis per slide di `slides/`.
+
+## Batas RTF
+
+- Teks, paragraf, heading, dan Unicode diekstrak.
+- Gambar PNG dan JPEG diekstrak ke `images/` dan diberi tautan Markdown.
+  Gambar ganda yang identik hanya disimpan sekali. Format gambar lain, data
+  rusak, atau gambar di atas 16 MiB diberi peringatan `IMAGES_NOT_EXTRACTED`.
+- Objek tertanam, catatan, dan nomor daftar belum diekstrak. Tabel ditulis
+  sebagai teks dengan pemisah ` | `. Peringatan sesuai jenisnya muncul.
+
+## Batas ODT
+
+- Catatan kaki dan catatan akhir diekstrak ke bagian `## Footnotes` dan
+  `## Endnotes` dengan penanda `[^n]` dan `[^en]`.
+- Daftar berurutan memakai nomor `1.`, `2.`, dan seterusnya, termasuk nilai
+  mulai dari `text:start-value`. Format nomor selain angka (misalnya huruf atau
+  Romawi) ditulis dengan angka desimal dan diberi peringatan
+  `LIST_FORMAT_SIMPLIFIED`.
+- Komentar/annotasi ODT belum diekstrak. Peringatan:
+  `ANNOTATIONS_NOT_EXTRACTED`.
+- Gambar diekstrak ke `images/`; tabel menjadi tabel Markdown.
+
+## Batas PNG/JPG
+
+- Hanya teks hasil OCR Windows yang diambil, ke `content.md` dengan bagian
+  `## OCR Result`.
+- Ukuran gambar dicek dari header sebelum decode: maksimal 25 juta piksel dan
+  10.000 piksel per sisi. Gambar yang lebih besar ditolak dengan kode
+  `image_too_large`.
+- Butuh paket OCR Windows yang terpasang (Indonesia atau English). Tanpa paket,
+  file tetap menjadi paket partial dengan peringatan `OCR_UNAVAILABLE` dan
+  `NO_TEXT`.
+- Ukuran gambar, bahasa OCR, dan status ekstraksi dicatat di
+  `metadata/image.json`. Peringatan `OCR_APPLIED` muncul karena OCR dapat salah.
+- TIFF, GIF, WebP, dan BMP belum didukung.
 
 ## Batas umum
 
 - Ukuran input maksimum 64 MiB.
+- Mode konversi selalu `smart`. Pemilih mode Fast/Smart/Complete dan opsi
+  ekstraksi per bagian belum ada.
+- Tombol Tambah folder memindai subfolder sampai 5000 file. Symlink dan folder
+  paket lama (berisi `manifest.json` paket dan `README.md`) dilewati.
 - File `.doc` butuh LibreOffice lokal. Tanpa LibreOffice, file ditolak dengan
   pesan yang jelas. Setiap konversi `.doc` memakai profil LibreOffice sementara.
 - Macro tidak dibaca atau dijalankan.
@@ -103,3 +167,22 @@ setiap paket.
   Sebelumnya hanya ada peringatan dan isi tabel hilang.
 - Komentar PPTX sekarang ditulis ke bagian `### Comments` pada Markdown slide.
   Sebelumnya hanya ada peringatan dan isi komentar hilang.
+- Gambar PDF sekarang diekstrak ke `images/` dan dicatat di
+  `metadata/images.json`. Sebelumnya hanya ada peringatan.
+- File PNG dan JPG sekarang bisa dikonversi lewat OCR Windows. Sebelumnya
+  format ini ditolak.
+- ODT sekarang mengambil catatan kaki/akhir dan mempertahankan nomor daftar
+  berurutan. Sebelumnya catatan hilang dan daftar menjadi bullet.
+- XLSX sekarang mengambil komentar sel lama dan mengisi shared formula dari
+  sel induknya. Sebelumnya hanya ada peringatan.
+- UI konversi sekarang menampilkan peringatan per file, punya tombol Buka paket,
+  dan bisa menambah file dari folder beserta subfoldernya. Folder paket lama
+  dilewati saat memindai folder.
+- Gambar RTF PNG/JPEG sekarang diekstrak ke `images/` dengan tautan Markdown.
+  Sebelumnya hanya ada peringatan.
+- Ukuran gambar PNG/JPG dicek dari header sebelum decode, dan gambar PDF dicek
+  sebelum bitmap dibuat. Halaman PDF juga dibatasi sebelum dirender untuk OCR.
+- XLSX sekarang mengekstrak conditional formatting (termasuk color scale,
+  icon set, data bar, cfvo, warna, dan gaya dxf) ke
+  `metadata/conditional_formatting.json`, serta data validation ke
+  `metadata/data_validations.json`. Sebelumnya hanya ada peringatan.

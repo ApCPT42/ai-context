@@ -7,6 +7,9 @@
 #[cfg(windows)]
 pub(crate) use windows_impl::{Recognizer, installed_packs};
 
+#[cfg(windows)]
+pub(crate) use windows_impl::ensure_apartment as ensure_winrt_apartment;
+
 #[cfg(not(windows))]
 pub(crate) use fallback::{Recognizer, installed_packs};
 
@@ -50,7 +53,7 @@ mod windows_impl {
         }
     }
 
-    fn ensure_apartment() {
+    pub(crate) fn ensure_apartment() {
         APARTMENT.with(|_| ());
     }
 

@@ -1,22 +1,28 @@
+use std::collections::HashSet;
+
 use crate::converters::{Converted, OutputFile, artifact, warning};
 use crate::error::ConvertError;
+use crate::manifest::sha256_hex;
+
+const MAX_RTF_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Convert one RTF document into Markdown paragraphs.
 ///
 /// The reader keeps text, paragraph breaks, tabs, headings (`\outlinelevel`),
-/// and Unicode escapes. Font tables, styles, images, objects, headers,
-/// footers, comments, and list numbering are not extracted; images, tables,
-/// objects, notes, and lost list numbering produce an explicit warning.
+/// Unicode escapes, and embedded PNG/JPEG pictures. Font tables, styles,
+/// objects, headers, footers, comments, and list numbering are not extracted;
+/// unsupported images, tables, objects, notes, and lost list numbering produce
+/// an explicit warning.
 pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     let parsed = Parser::new(bytes).run()?;
 
     let mut warnings = Vec::new();
-    if parsed.images > 0 {
+    if parsed.images_failed > 0 {
         warnings.push(warning(
             "IMAGES_NOT_EXTRACTED",
             &format!(
-                "The RTF has {} embedded image(s); this stage does not extract them.",
-                parsed.images
+                "{} embedded image(s) could not be extracted (unsupported format, invalid data, or over the size limit).",
+                parsed.images_failed
             ),
         ));
     }
@@ -74,16 +80,25 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     }
 
     let summary = vec![format!(
-        "RTF: {} paragraph(s), {} heading(s).",
-        parsed.paragraphs, parsed.headings
+        "RTF: {} paragraph(s), {} heading(s), {} image(s).",
+        parsed.paragraphs,
+        parsed.headings,
+        parsed.image_paths.len()
     )];
 
+    let mut files = vec![OutputFile {
+        path: "content.md".to_string(),
+        bytes: content.into_bytes(),
+    }];
+    files.extend(parsed.image_files);
+    let mut artifacts = vec![artifact("content", "content.md")];
+    for path in &parsed.image_paths {
+        artifacts.push(artifact("image", path));
+    }
+
     Ok(Converted {
-        files: vec![OutputFile {
-            path: "content.md".to_string(),
-            bytes: content.into_bytes(),
-        }],
-        artifacts: vec![artifact("content", "content.md")],
+        files,
+        artifacts,
         warnings,
         summary,
     })
@@ -93,12 +108,29 @@ struct Parsed {
     blocks: Vec<String>,
     paragraphs: usize,
     headings: usize,
-    images: usize,
+    images_failed: usize,
+    image_files: Vec<OutputFile>,
+    image_paths: Vec<String>,
     tables: usize,
     objects: usize,
     notes: usize,
     lists: bool,
     codepage: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+enum PictKind {
+    Png,
+    Jpeg,
+    Other,
+}
+
+struct PictState {
+    depth: usize,
+    kind: Option<PictKind>,
+    hex: String,
+    binary: Vec<u8>,
+    too_large: bool,
 }
 
 struct Group {
@@ -118,7 +150,11 @@ struct Parser<'a> {
     blocks: Vec<String>,
     paragraphs: usize,
     headings: usize,
-    images: usize,
+    images_failed: usize,
+    image_files: Vec<OutputFile>,
+    image_paths: Vec<String>,
+    seen_images: HashSet<String>,
+    pict: Option<PictState>,
     tables: usize,
     objects: usize,
     notes: usize,
@@ -140,7 +176,11 @@ impl<'a> Parser<'a> {
             blocks: Vec::new(),
             paragraphs: 0,
             headings: 0,
-            images: 0,
+            images_failed: 0,
+            image_files: Vec::new(),
+            image_paths: Vec::new(),
+            seen_images: HashSet::new(),
+            pict: None,
             tables: 0,
             objects: 0,
             notes: 0,
@@ -165,6 +205,14 @@ impl<'a> Parser<'a> {
                     self.pending_ignorable = false;
                 }
                 b'}' => {
+                    if self
+                        .pict
+                        .as_ref()
+                        .is_some_and(|pict| pict.depth == self.stack.len())
+                    {
+                        let pict = self.pict.take().expect("pict state exists");
+                        self.finish_pict(pict);
+                    }
                     if self.stack.len() > 1 {
                         self.stack.pop();
                         self.uc = self.stack.last().map(|group| group.uc).unwrap_or(1);
@@ -175,6 +223,16 @@ impl<'a> Parser<'a> {
                 b'\r' | b'\n' => self.index += 1,
                 byte => {
                     self.index += 1;
+                    if let Some(pict) = self.pict.as_mut() {
+                        if byte.is_ascii_hexdigit() {
+                            if pict.hex.len() < MAX_RTF_IMAGE_BYTES * 2 {
+                                pict.hex.push(byte as char);
+                            } else {
+                                pict.too_large = true;
+                            }
+                        }
+                        continue;
+                    }
                     self.push(if byte < 0x80 {
                         byte as char
                     } else {
@@ -193,7 +251,9 @@ impl<'a> Parser<'a> {
             blocks: self.blocks,
             paragraphs: self.paragraphs,
             headings: self.headings,
-            images: self.images,
+            images_failed: self.images_failed,
+            image_files: self.image_files,
+            image_paths: self.image_paths,
             tables: self.tables,
             objects: self.objects,
             notes: self.notes,
@@ -305,12 +365,42 @@ impl<'a> Parser<'a> {
     }
 
     fn word(&mut self, word: &str, param: Option<i32>) {
+        if let Some(pict) = self.pict.as_mut() {
+            if word == "bin" {
+                if let Some(count) = param {
+                    let count = usize::try_from(count.max(0)).unwrap_or(0);
+                    let start = self.index;
+                    let end = start.saturating_add(count).min(self.input.len());
+                    if pict.binary.len().saturating_add(end - start) > MAX_RTF_IMAGE_BYTES {
+                        pict.too_large = true;
+                    } else {
+                        pict.binary.extend_from_slice(&self.input[start..end]);
+                    }
+                    self.index = end;
+                }
+                return;
+            }
+            match word {
+                "pngblip" => pict.kind = Some(PictKind::Png),
+                "jpegblip" | "jpgblip" => pict.kind = Some(PictKind::Jpeg),
+                "emfblip" | "wmetafile" | "macpict" | "dibitmap" | "wbitmap" => {
+                    pict.kind = Some(PictKind::Other)
+                }
+                _ => {}
+            }
+            return;
+        }
+
         if is_skipped_destination(word) {
             self.mark_group_skipped();
             return;
         }
 
         if self.skipped() {
+            if word == "pict" {
+                self.begin_pict();
+                return;
+            }
             if word == "bin"
                 && let Some(count) = param
             {
@@ -357,10 +447,7 @@ impl<'a> Parser<'a> {
                 }
             }
             "pard" => self.heading = None,
-            "pict" => {
-                self.images += 1;
-                self.mark_group_skipped();
-            }
+            "pict" => self.begin_pict(),
             "object" | "objdata" => {
                 self.objects += 1;
                 self.mark_group_skipped();
@@ -383,6 +470,63 @@ impl<'a> Parser<'a> {
             }
             _ => {}
         }
+    }
+
+    fn begin_pict(&mut self) {
+        if self.pict.is_some() {
+            return;
+        }
+        self.mark_group_skipped();
+        self.pict = Some(PictState {
+            depth: self.stack.len(),
+            kind: None,
+            hex: String::new(),
+            binary: Vec::new(),
+            too_large: false,
+        });
+    }
+
+    fn finish_pict(&mut self, pict: PictState) {
+        if pict.too_large {
+            self.images_failed += 1;
+            return;
+        }
+        let bytes = if pict.binary.is_empty() {
+            decode_hex(&pict.hex)
+        } else {
+            pict.binary
+        };
+        if bytes.is_empty() || bytes.len() > MAX_RTF_IMAGE_BYTES {
+            self.images_failed += 1;
+            return;
+        }
+        let is_png = bytes.starts_with(b"\x89PNG\r\n\x1a\n");
+        let is_jpeg = bytes.starts_with(&[0xFF, 0xD8, 0xFF]);
+        let extension = match pict.kind {
+            Some(PictKind::Png) if is_png => "png",
+            Some(PictKind::Jpeg) if is_jpeg => "jpg",
+            None if is_png => "png",
+            None if is_jpeg => "jpg",
+            _ => {
+                self.images_failed += 1;
+                return;
+            }
+        };
+        let hash = sha256_hex(&bytes);
+        if !self.seen_images.insert(hash) {
+            return;
+        }
+        let index = self.image_files.len() + 1;
+        let path = format!("images/image_{index}.{extension}");
+        self.image_files.push(OutputFile {
+            path: path.clone(),
+            bytes,
+        });
+        self.image_paths.push(path.clone());
+        if !self.current.is_empty() && !self.current.ends_with(' ') && !self.current.ends_with('\n') {
+            self.current.push(' ');
+        }
+        self.current.push_str(&format!("![image]({path})"));
     }
 
     fn end_paragraph(&mut self) {
@@ -446,6 +590,30 @@ fn is_skipped_destination(word: &str) -> bool {
             | "pntxtb"
             | "listtext"
     )
+}
+
+fn decode_hex(hex: &str) -> Vec<u8> {
+    let bytes = hex.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    let mut index = 0usize;
+    while index + 1 < bytes.len() {
+        let high = hex_value(bytes[index]);
+        let low = hex_value(bytes[index + 1]);
+        if let (Some(high), Some(low)) = (high, low) {
+            out.push((high << 4) | low);
+        }
+        index += 2;
+    }
+    out
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 /// Windows-1252 byte to Unicode. Undefined bytes become the replacement

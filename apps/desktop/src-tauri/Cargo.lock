@@ -1125,6 +1125,7 @@ dependencies = [
  "calamine",
  "csv",
  "pdfium-render",
+ "png",
  "quick-xml 0.37.5",
  "serde",
  "serde_json",

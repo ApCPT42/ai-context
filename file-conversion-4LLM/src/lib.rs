@@ -3,7 +3,8 @@
 //! Converts UTF-8 or UTF-16 text files (`.txt`, `.md`, `.markdown`, `.sql`,
 //! `.csv`, `.json`, `.xml`, `.html`, `.htm`), `.pdf` files, `.doc` and `.docx`
 //! documents, `.pptx` presentations, `.xlsx` and `.xls` workbooks, `.rtf`
-//! documents, and `.odt` text documents into a deterministic package:
+//! documents, `.odt` text documents, and `.png`/`.jpg` images into a
+//! deterministic package:
 //!
 //! ```text
 //! <output>/<source-stem>__<task-id>/
@@ -13,7 +14,7 @@
 //! ├── slides/             # one Markdown file per PPTX slide
 //! ├── tables/             # CSV, or a table from JSON/XML/XLSX/XLS sheets
 //! ├── metadata/           # JSON data, XML text, workbook inventory, formulas
-//! ├── images/             # images copied from DOCX, PPTX, or XLSX
+//! ├── images/             # images from DOCX, PPTX, XLSX, PDF, ODT, or RTF
 //! └── charts/             # chart data as JSON
 //! ```
 //!
@@ -22,7 +23,8 @@
 //! failed conversion leaves no half-written package.
 //!
 //! Legacy `.doc` files need a local LibreOffice installation. PDF pages
-//! without a text layer use an installed Windows OCR language pack.
+//! without a text layer and PNG/JPG images use an installed Windows OCR
+//! language pack.
 
 mod converters;
 mod detector;
@@ -35,7 +37,7 @@ mod staging;
 mod text;
 mod xmltree;
 
-pub use detector::{Detection, Format, detect_file};
+pub use detector::{Detection, Format, detect_file, is_supported_extension};
 pub use dispatcher::{ConversionOutcome, ConvertRequest, MAX_INPUT_BYTES, convert};
 pub use error::ConvertError;
 pub use manifest::{

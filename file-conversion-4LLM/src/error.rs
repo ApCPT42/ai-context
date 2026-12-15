@@ -10,7 +10,7 @@ pub enum ConvertError {
     SourceNotFile { path: String },
 
     #[error(
-        "unsupported file type '.{extension}': supported types are .txt, .md, .markdown, .sql, .csv, .json, .xml, .html, .htm, .pdf, .doc, .docx, .pptx, .xlsx, .xls, .rtf, and .odt"
+        "unsupported file type '.{extension}': supported types are .txt, .md, .markdown, .sql, .csv, .json, .xml, .html, .htm, .pdf, .doc, .docx, .pptx, .xlsx, .xls, .rtf, .odt, .png, and .jpg"
     )]
     UnsupportedFormat { extension: String },
 
@@ -58,6 +58,19 @@ pub enum ConvertError {
 
     #[error("PDF engine is not available: {message}")]
     PdfEngineMissing { message: String },
+
+    #[error("image could not be read: {message}")]
+    InvalidImage { message: String },
+
+    #[error(
+        "image is too large ({width}x{height}); the limit is {limit} pixels and {max_side} pixels per side"
+    )]
+    ImageTooLarge {
+        width: u32,
+        height: u32,
+        limit: u64,
+        max_side: u32,
+    },
 
     #[error("RTF could not be read: {message}")]
     InvalidRtf { message: String },
@@ -116,6 +129,8 @@ impl ConvertError {
             Self::InvalidPptx { .. } => "invalid_pptx",
             Self::InvalidPdf { .. } => "invalid_pdf",
             Self::PdfEngineMissing { .. } => "pdf_engine_missing",
+            Self::InvalidImage { .. } => "invalid_image",
+            Self::ImageTooLarge { .. } => "image_too_large",
             Self::InvalidRtf { .. } => "invalid_rtf",
             Self::InvalidOdt { .. } => "invalid_odt",
             Self::InputTooLarge { .. } => "input_too_large",

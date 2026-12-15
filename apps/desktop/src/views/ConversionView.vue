@@ -22,7 +22,7 @@ onMounted(async () => {
     </header>
 
     <p class="notice">
-      Tahap ini mengonversi TXT, Markdown, SQL, HTML, PDF, DOC, DOCX, PPTX, RTF, ODT, CSV, JSON, XML, XLSX, dan XLS. Konversi berjalan lokal, dan
+      Tahap ini mengonversi TXT, Markdown, SQL, HTML, PDF, DOC, DOCX, PPTX, RTF, ODT, CSV, JSON, XML, XLSX, XLS, PNG, dan JPG. Konversi berjalan lokal, dan
       file sumber tidak diubah. Folder output boleh di mana saja, di drive mana pun. Satu file
       yang gagal tidak menghentikan file lain; setiap file mendapat status sukses, partial, atau
       gagal.
@@ -40,15 +40,16 @@ onMounted(async () => {
       <ul>
         <li>TXT, Markdown, dan SQL menjadi <code>content.md</code></li>
         <li>HTML menjadi Markdown, dengan tabel dan tautan gambar</li>
-        <li>PDF menjadi Markdown per halaman; halaman scan memakai OCR Windows lokal dengan bahasa yang dipilih</li>
-        <li>DOCX menjadi Markdown, dengan heading, tabel, dan gambar</li>
-        <li>RTF dan ODT menjadi Markdown, dengan heading, daftar, tabel, dan gambar</li>
+        <li>PDF menjadi Markdown per halaman, dengan gambar di <code>images/</code>; halaman scan memakai OCR Windows lokal dengan bahasa yang dipilih</li>
+        <li>PNG dan JPG menjadi Markdown lewat OCR Windows lokal dengan bahasa yang dipilih</li>
+        <li>DOCX menjadi Markdown, dengan heading, tabel, catatan kaki, komentar, dan gambar</li>
+        <li>RTF dan ODT menjadi Markdown, dengan heading, daftar, tabel, dan gambar; ODT juga mengambil catatan kaki, catatan akhir, dan nomor daftar berurutan</li>
         <li>PPTX menjadi Markdown per slide di <code>slides/</code>, dengan catatan pembicara</li>
         <li>CSV menjadi tabel bersih di <code>tables/</code></li>
         <li>JSON menjadi <code>metadata/data.json</code>, plus tabel bila isinya array objek datar</li>
         <li>XML menjadi <code>metadata/source.xml</code>, pohon elemen, dan tabel bila barisnya berulang</li>
         <li>DOC memakai LibreOffice lokal untuk membuat DOCX, lalu memakai jalur DOCX yang sama</li>
-        <li>XLSX menjadi CSV per sheet, plus metadata workbook, formula, gambar, dan data chart</li>
+        <li>XLSX menjadi CSV per sheet, plus metadata workbook, formula (termasuk shared formula), komentar sel, gambar, dan data chart</li>
         <li>XLS menjadi CSV per sheet dan metadata workbook; batas ekstraksi legacy diberi warning</li>
       </ul>
     </div>

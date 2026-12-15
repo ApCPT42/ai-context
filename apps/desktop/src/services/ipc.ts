@@ -2,7 +2,7 @@
 // `src-tauri/src/types.rs`; field names stay snake_case like the Rust structs.
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
+import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 
 export type TaskKind = "conversion" | "sql_export";
 export type TaskPhase =
@@ -102,6 +102,12 @@ export interface ArtifactRef {
 
 export type FileStatus = "success" | "partial" | "failed";
 
+/** One warning from a converted package. */
+export interface FileWarning {
+  code: string;
+  message: string;
+}
+
 /** Result of one source file in a conversion batch. */
 export interface FileOutcome {
   source: string;
@@ -113,6 +119,15 @@ export interface FileOutcome {
   code: string | null;
   /** Short error text, set only when the file failed. */
   message: string | null;
+  /** Package warnings, set when the package was written. */
+  warnings: FileWarning[];
+}
+
+/** Result of scanning a folder for supported conversion inputs. */
+export interface SourceScan {
+  files: string[];
+  skipped: number;
+  truncated: boolean;
 }
 
 export interface TaskSnapshot {
@@ -216,6 +231,16 @@ export async function installedOcrPacks(): Promise<OcrPack[]> {
 /** Show one result file or folder in File Explorer. */
 export async function revealResult(path: string): Promise<void> {
   return revealItemInDir(path);
+}
+
+/** Open one result folder or file with the default app. */
+export async function openResult(path: string): Promise<void> {
+  return openPath(path);
+}
+
+/** Scan a chosen folder for supported conversion files, including subfolders. */
+export async function scanConversionSources(folder: string): Promise<SourceScan> {
+  return invoke<SourceScan>("scan_conversion_sources", { folder });
 }
 
 export async function startTask(

@@ -58,24 +58,16 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         paragraphs: 0,
         headings: 0,
         list_items: 0,
-        ordered_lists: 0,
+        non_decimal_lists: 0,
         tables: 0,
-        notes: 0,
+        footnotes: Vec::new(),
+        endnotes: Vec::new(),
         annotations: 0,
         missing_images: 0,
     };
     renderer.blocks(&mut zip, text)?;
 
     let mut warnings = Vec::new();
-    if renderer.notes > 0 {
-        warnings.push(warning(
-            "NOTES_NOT_EXTRACTED",
-            &format!(
-                "{} footnote(s) were not extracted; their text is not in the package.",
-                renderer.notes
-            ),
-        ));
-    }
     if renderer.annotations > 0 {
         warnings.push(warning(
             "ANNOTATIONS_NOT_EXTRACTED",
@@ -85,12 +77,12 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             ),
         ));
     }
-    if renderer.ordered_lists > 0 {
+    if renderer.non_decimal_lists > 0 {
         warnings.push(warning(
-            "LIST_NUMBERING_NOT_EXTRACTED",
+            "LIST_FORMAT_SIMPLIFIED",
             &format!(
-                "{} ordered list(s) were written as bullet lists; their numbering is not kept.",
-                renderer.ordered_lists
+                "{} ordered list level(s) use a format other than 1, 2, 3; the list items were written with decimal numbers.",
+                renderer.non_decimal_lists
             ),
         ));
     }
@@ -113,11 +105,34 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         ));
     }
 
-    let content = if renderer.blocks.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", renderer.blocks.join("\n\n"))
-    };
+    let mut content = renderer.blocks.join("\n\n");
+    if !renderer.footnotes.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str("## Footnotes\n\n");
+        for (index, note) in renderer.footnotes.iter().enumerate() {
+            if index > 0 {
+                content.push_str("\n\n");
+            }
+            content.push_str(&format!("[^{}]: {note}", index + 1));
+        }
+    }
+    if !renderer.endnotes.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str("## Endnotes\n\n");
+        for (index, note) in renderer.endnotes.iter().enumerate() {
+            if index > 0 {
+                content.push_str("\n\n");
+            }
+            content.push_str(&format!("[^e{}]: {note}", index + 1));
+        }
+    }
+    if !content.is_empty() {
+        content.push('\n');
+    }
     if content.trim().is_empty() {
         warnings.push(warning(
             "NO_TEXT",
@@ -142,7 +157,7 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         artifacts.push(artifact("image", path));
     }
 
-    let summary = vec![format!(
+    let mut summary = vec![format!(
         "Document: {} paragraphs, {} headings, {} list item(s), {} tables, {} images.",
         renderer.paragraphs,
         renderer.headings,
@@ -150,6 +165,13 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         renderer.tables,
         images.len()
     )];
+    if !renderer.footnotes.is_empty() || !renderer.endnotes.is_empty() {
+        summary.push(format!(
+            "Footnotes extracted: {}, endnotes extracted: {}.",
+            renderer.footnotes.len(),
+            renderer.endnotes.len()
+        ));
+    }
 
     Ok(Converted {
         files,
@@ -159,8 +181,21 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     })
 }
 
-/// Collect list styles by name. `true` means some level uses numbering.
-fn collect_list_styles(document: &Element, styles: &mut HashMap<String, bool>) {
+#[derive(Clone, Default)]
+struct ListStyleInfo {
+    ordered: bool,
+    levels: HashMap<u32, ListLevel>,
+}
+
+#[derive(Clone)]
+struct ListLevel {
+    start: usize,
+    num_format: String,
+}
+
+/// Collect list styles by name, including the start value and number format
+/// of each ordered list level.
+fn collect_list_styles(document: &Element, styles: &mut HashMap<String, ListStyleInfo>) {
     for container in ["automatic-styles", "styles"] {
         let Some(parent) = document.child(container) else {
             continue;
@@ -169,27 +204,40 @@ fn collect_list_styles(document: &Element, styles: &mut HashMap<String, bool>) {
             let Some(name) = style.attr("name") else {
                 continue;
             };
-            let ordered = style.children.iter().any(|node| {
-                matches!(node, Node::Element(element) if element.name == "list-level-style-number")
-            });
-            styles
-                .entry(name.to_string())
-                .and_modify(|value| *value |= ordered)
-                .or_insert(ordered);
+            let entry = styles.entry(name.to_string()).or_default();
+            for level in style.children_named("list-level-style-number") {
+                entry.ordered = true;
+                let number = level
+                    .attr("level")
+                    .and_then(|value| value.parse::<u32>().ok())
+                    .unwrap_or(1)
+                    .max(1);
+                let start = level
+                    .attr("start-value")
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .unwrap_or(1)
+                    .max(1);
+                let num_format = level.attr("num-format").unwrap_or("1").to_string();
+                entry.levels.entry(number).or_insert(ListLevel {
+                    start,
+                    num_format,
+                });
+            }
         }
     }
 }
 
 struct Renderer {
     media: MediaStore,
-    list_styles: HashMap<String, bool>,
+    list_styles: HashMap<String, ListStyleInfo>,
     blocks: Vec<String>,
     paragraphs: usize,
     headings: usize,
     list_items: usize,
-    ordered_lists: usize,
+    non_decimal_lists: usize,
     tables: usize,
-    notes: usize,
+    footnotes: Vec<String>,
+    endnotes: Vec<String>,
     annotations: usize,
     missing_images: usize,
 }
@@ -210,7 +258,13 @@ impl Renderer {
                 "list" => self.list(zip, element, 0)?,
                 "table" => self.table(zip, element)?,
                 "section" | "index-body" | "text" | "body" => self.blocks(zip, element)?,
-                "note" => self.notes += 1,
+                "note" => {
+                    let marker = self.note(zip, element)?;
+                    if !marker.is_empty() {
+                        self.blocks.push(marker);
+                        self.paragraphs += 1;
+                    }
+                }
                 "annotation" => self.annotations += 1,
                 _ => {}
             }
@@ -259,15 +313,41 @@ impl Renderer {
         depth: usize,
     ) -> Result<(), ConvertError> {
         let indent = " ".repeat(depth * 2);
-        if list
+        let style = list
             .attr("style-name")
             .and_then(|name| self.list_styles.get(name))
-            .copied()
-            .unwrap_or(false)
+            .cloned();
+        let level_number = (depth + 1) as u32;
+        let level = style
+            .as_ref()
+            .and_then(|style| style.levels.get(&level_number));
+        let ordered = level.is_some()
+            || style
+                .as_ref()
+                .map(|style| style.ordered && style.levels.is_empty())
+                .unwrap_or(false);
+        if let Some(level) = level
+            && level.num_format != "1"
         {
-            self.ordered_lists += 1;
+            self.non_decimal_lists += 1;
         }
+        let mut counter = list
+            .attr("start-value")
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+            .or_else(|| level.map(|level| level.start))
+            .unwrap_or(1);
+
         for item in list.children_named("list-item") {
+            if ordered
+                && let Some(value) = item
+                    .attr("start-value")
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .filter(|value| *value > 0)
+            {
+                counter = value;
+            }
+            let mut wrote_item = false;
             for node in &item.children {
                 let Node::Element(element) = node else {
                     continue;
@@ -277,7 +357,12 @@ impl Renderer {
                         let text = self.inline(zip, element)?;
                         let text = text.trim();
                         if !text.is_empty() {
-                            self.blocks.push(format!("{indent}- {text}"));
+                            if ordered {
+                                self.blocks.push(format!("{indent}{counter}. {text}"));
+                                wrote_item = true;
+                            } else {
+                                self.blocks.push(format!("{indent}- {text}"));
+                            }
                             self.list_items += 1;
                         }
                     }
@@ -285,6 +370,9 @@ impl Renderer {
                     "table" => self.table(zip, element)?,
                     _ => {}
                 }
+            }
+            if ordered && wrote_item {
+                counter += 1;
             }
         }
         Ok(())
@@ -410,7 +498,7 @@ impl Renderer {
                             out.push_str(&format!("![{alt}]({path})"));
                         }
                     }
-                    "note" => self.notes += 1,
+                    "note" => out.push_str(&self.note(zip, child)?),
                     "annotation" => self.annotations += 1,
                     "bookmark" | "bookmark-start" | "bookmark-end" | "meta" | "meta-field" => {}
                     _ => out.push_str(&self.inline(zip, child)?),
@@ -418,6 +506,42 @@ impl Renderer {
             }
         }
         Ok(out)
+    }
+
+    /// Read one footnote or endnote and return its Markdown reference marker.
+    fn note(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        note: &Element,
+    ) -> Result<String, ConvertError> {
+        let Some(body) = note.child("note-body") else {
+            return Ok(String::new());
+        };
+        let mut text = String::new();
+        for node in &body.children {
+            let value = match node {
+                Node::Text(value) => value.clone(),
+                Node::Element(element) => self.inline(zip, element)?,
+            };
+            let value = collapse_whitespace(&value);
+            if !value.is_empty() {
+                if !text.is_empty() {
+                    text.push(' ');
+                }
+                text.push_str(&value);
+            }
+        }
+        if text.is_empty() {
+            return Ok(String::new());
+        }
+
+        if note.attr("note-class").as_deref() == Some("endnote") {
+            self.endnotes.push(text);
+            Ok(format!("[^e{}]", self.endnotes.len()))
+        } else {
+            self.footnotes.push(text);
+            Ok(format!("[^{}]", self.footnotes.len()))
+        }
     }
 
     fn add_image(
@@ -442,6 +566,15 @@ impl Renderer {
             MediaOutcome::UnsupportedType => Ok(None),
         }
     }
+}
+
+fn collapse_whitespace(value: &str) -> String {
+    value
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn repeat(element: &Element, name: &str) -> usize {

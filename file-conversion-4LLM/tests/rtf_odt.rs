@@ -220,6 +220,55 @@ fn rtf_list_numbering_is_reported() {
     );
 }
 
+fn real_png() -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, 1, 1);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[255, 0, 0, 255]).unwrap();
+        writer.finish().unwrap();
+    }
+    out
+}
+
+#[test]
+fn rtf_extracts_png_images() {
+    let root = TempRoot::new("rtf-images");
+    let output = root.output();
+    let png = real_png();
+    let hex: String = png.iter().map(|byte| format!("{byte:02x}")).collect();
+    let bytes = format!("{{\\rtf1\\ansi Halo\\par{{\\pict\\pngblip {hex}}}\\par}}");
+    let source = root.file("bergambar.rtf", bytes.as_bytes());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-rtf-images",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Halo"), "{content}");
+    assert!(
+        content.contains("![image](images/image_1.png)"),
+        "{content}"
+    );
+    assert_eq!(
+        fs::read(outcome.package_dir.join("images/image_1.png")).unwrap(),
+        png
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success);
+    assert!(
+        manifest
+            .artifacts
+            .iter()
+            .any(|artifact| artifact.kind == "image" && artifact.path == "images/image_1.png")
+    );
+}
+
 fn odt_with_image(href: &str, include_part: bool) -> Vec<u8> {
     let content = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -246,7 +295,7 @@ fn odt_with_image(href: &str, include_part: bool) -> Vec<u8> {
 }
 
 #[test]
-fn odt_ordered_list_numbering_is_reported() {
+fn odt_ordered_list_numbering_is_kept() {
     let root = TempRoot::new("odt-ordered");
     let output = root.output();
     let content = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -260,7 +309,7 @@ fn odt_ordered_list_numbering_is_reported() {
   </text:list-style>
 </office:automatic-styles>
 <office:body><office:text>
-  <text:list text:style-name="L1">
+  <text:list text:style-name="L1" text:start-value="3">
     <text:list-item><text:p>Satu</text:p></text:list-item>
     <text:list-item><text:p>Dua</text:p></text:list-item>
   </text:list>
@@ -284,16 +333,58 @@ fn odt_ordered_list_numbering_is_reported() {
     .unwrap();
 
     let markdown = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
-    assert!(markdown.contains("- Satu"), "{markdown}");
-    assert!(markdown.contains("- Dua"), "{markdown}");
+    assert_eq!(markdown, "3. Satu\n\n4. Dua\n");
     let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success);
     assert!(
         manifest
             .warnings
             .iter()
-            .any(|warning| warning.code == "LIST_NUMBERING_NOT_EXTRACTED"),
-        "{:?}",
-        manifest.warnings
+            .all(|warning| warning.code != "LIST_NUMBERING_NOT_EXTRACTED")
+    );
+}
+
+#[test]
+fn odt_extracts_footnotes_and_endnotes() {
+    let root = TempRoot::new("odt-notes");
+    let output = root.output();
+    let content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+<office:body><office:text>
+  <text:p>Halo<text:note text:note-class="footnote" text:id="ftn1"><text:note-citation>1</text:note-citation><text:note-body><text:p>Catatan kaki pertama.</text:p></text:note-body></text:note> dunia.</text:p>
+  <text:p>Penutup<text:note text:note-class="endnote" text:id="edn1"><text:note-citation>i</text:note-citation><text:note-body><text:p>Catatan akhir.</text:p></text:note-body></text:note>.</text:p>
+</office:text></office:body>
+</office:document-content>"#;
+    let bytes = package_bytes(&[
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.text",
+        ),
+        ("content.xml", content.as_bytes()),
+    ]);
+    let source = root.file("catatan.odt", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-odt-notes",
+    ))
+    .unwrap();
+
+    let markdown = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(markdown.contains("Halo[^1] dunia."), "{markdown}");
+    assert!(markdown.contains("Penutup[^e1]."), "{markdown}");
+    assert!(markdown.contains("## Footnotes\n\n[^1]: Catatan kaki pertama."), "{markdown}");
+    assert!(markdown.contains("## Endnotes\n\n[^e1]: Catatan akhir."), "{markdown}");
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "NOTES_NOT_EXTRACTED")
     );
 }
 

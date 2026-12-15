@@ -10,6 +10,7 @@ use super::charts::parse_chart;
 use crate::converters::{Converted, OutputFile, artifact, warning};
 use crate::error::ConvertError;
 use crate::staging::sanitize_stem;
+use crate::xmltree;
 
 /// Largest XML part read from the workbook.
 const MAX_XML_PART: u64 = 32 * 1024 * 1024;
@@ -93,14 +94,11 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         None => HashMap::new(),
     };
     let shared = parse_shared_strings(part_text(&mut zip, "xl/sharedStrings.xml")?.as_deref())?;
-    let formats = parse_styles(part_text(&mut zip, "xl/styles.xml")?.as_deref())?;
+    let styles = parse_styles(part_text(&mut zip, "xl/styles.xml")?.as_deref())?;
+    let formats = &styles.formats;
 
     let names: Vec<String> = zip.file_names().map(str::to_string).collect();
     let mut findings = Findings {
-        comments: names
-            .iter()
-            .filter(|name| name.starts_with("xl/comments"))
-            .count(),
         external_links: names
             .iter()
             .filter(|name| name.starts_with("xl/externalLinks/"))
@@ -113,6 +111,11 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
     let mut used_tables = BTreeSet::new();
     let mut sheet_meta: Vec<Value> = Vec::new();
     let mut formulas_json: Vec<Value> = Vec::new();
+    let mut comments_json: Vec<Value> = Vec::new();
+    let mut conditional_json: Vec<Value> = Vec::new();
+    let mut validation_json: Vec<Value> = Vec::new();
+    let mut extracted_comment_parts: BTreeSet<String> = BTreeSet::new();
+    let mut missing_comment_parts = 0usize;
     let mut image_parts: HashMap<String, String> = HashMap::new();
     let mut chart_parts: HashMap<String, String> = HashMap::new();
     let mut image_entries: Vec<Value> = Vec::new();
@@ -140,9 +143,9 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             ))
         })?;
 
-        let parsed = parse_sheet(&xml, &shared, &formats, workbook.date1904)?;
-        findings.conditional |= parsed.has_conditional;
-        findings.validation |= parsed.has_validation;
+        let parsed = parse_sheet(&xml, &shared, formats, workbook.date1904)?;
+        findings.conditional |= parsed.has_conditional_extension;
+        findings.validation |= parsed.has_validation_extension;
         findings.pivot |= parsed.has_pivot;
         findings.shared_formula |= parsed.shared_formula;
         findings.limit |= parsed.limit_reached;
@@ -156,6 +159,37 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             Some(xml) => parse_relationships(&xml)?,
             None => HashMap::new(),
         };
+
+        let mut sheet_comments: Vec<Value> = Vec::new();
+        for rel in sheet_rels.values() {
+            let legacy = rel.kind.ends_with("/comments");
+            let modern = rel.kind.ends_with("/threadedComments");
+            if !legacy && !modern {
+                continue;
+            }
+            let comment_part = resolve_part(parent_dir(&part), &rel.target);
+            if modern || comment_part.starts_with("xl/threadedComments/") {
+                // Threaded comments have a different schema; they are reported
+                // in the remaining-comment warning below.
+                continue;
+            }
+            match part_text(&mut zip, &comment_part)? {
+                Some(xml) => {
+                    extracted_comment_parts.insert(comment_part.clone());
+                    for comment in parse_comments(&xml)? {
+                        let entry = json!({
+                            "sheet": sheet.name,
+                            "cell": comment.cell,
+                            "author": comment.author,
+                            "text": comment.text,
+                        });
+                        sheet_comments.push(entry.clone());
+                        comments_json.push(entry);
+                    }
+                }
+                None => missing_comment_parts += 1,
+            }
+        }
 
         let rows = parsed.cells.iter().map(|cell| cell.row + 1).max().unwrap_or(0);
         let columns = parsed
@@ -192,6 +226,19 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
                 "status": record.status,
             }));
         }
+
+        let sheet_conditional: Vec<Value> = parsed
+            .conditional_rules
+            .iter()
+            .map(|rule| rule.to_json(&sheet.name, &styles.dxfs))
+            .collect();
+        conditional_json.extend(sheet_conditional.iter().cloned());
+        let sheet_validations: Vec<Value> = parsed
+            .data_validations
+            .iter()
+            .map(|rule| rule.to_json(&sheet.name))
+            .collect();
+        validation_json.extend(sheet_validations.iter().cloned());
 
         let mut sheet_images: Vec<Value> = Vec::new();
         let mut sheet_charts: Vec<Value> = Vec::new();
@@ -348,8 +395,27 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             "auto_filter": parsed.auto_filter,
             "images": sheet_images,
             "charts": sheet_charts,
+            "comments": sheet_comments,
+            "conditional_formatting": sheet_conditional,
+            "data_validations": sheet_validations,
         }));
     }
+
+    // Comment parts that no worksheet points to, plus modern threaded comments,
+    // cannot be extracted in this stage.
+    let orphan_comment_parts = names
+        .iter()
+        .filter(|name| {
+            name.starts_with("xl/comments")
+                && name.ends_with(".xml")
+                && !extracted_comment_parts.contains(*name)
+        })
+        .count();
+    let threaded_comment_parts = names
+        .iter()
+        .filter(|name| name.starts_with("xl/threadedComments/"))
+        .count();
+    findings.comments = orphan_comment_parts + threaded_comment_parts + missing_comment_parts;
 
     let workbook_json = json!({
         "schema_version": 1,
@@ -360,6 +426,9 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         "images": image_entries,
         "charts": chart_entries,
         "formula_count": formulas_json.len(),
+        "comment_count": comments_json.len(),
+        "conditional_formatting_count": conditional_json.len(),
+        "data_validation_count": validation_json.len(),
     });
     let mut workbook_bytes = serde_json::to_vec_pretty(&workbook_json)
         .map_err(|error| invalid_xlsx(&format!("could not build workbook JSON: {error}")))?;
@@ -388,6 +457,66 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             .artifacts
             .push(artifact("formulas", "metadata/formulas.json"));
         summary.push(format!("Formulas: {}.", formulas_json.len()));
+    }
+
+    if !comments_json.is_empty() {
+        let comment_count = comments_json.len();
+        let body = json!({
+            "schema_version": 1,
+            "comments": comments_json,
+        });
+        let mut bytes = serde_json::to_vec_pretty(&body)
+            .map_err(|error| invalid_xlsx(&format!("could not build comment JSON: {error}")))?;
+        bytes.push(b'\n');
+        converted.files.push(OutputFile {
+            path: "metadata/comments.json".to_string(),
+            bytes,
+        });
+        converted
+            .artifacts
+            .push(artifact("comments", "metadata/comments.json"));
+        summary.push(format!("Comments: {comment_count}."));
+    }
+
+    if !conditional_json.is_empty() {
+        let count = conditional_json.len();
+        let body = json!({
+            "schema_version": 1,
+            "rules": conditional_json,
+        });
+        let mut bytes = serde_json::to_vec_pretty(&body).map_err(|error| {
+            invalid_xlsx(&format!("could not build conditional formatting JSON: {error}"))
+        })?;
+        bytes.push(b'\n');
+        converted.files.push(OutputFile {
+            path: "metadata/conditional_formatting.json".to_string(),
+            bytes,
+        });
+        converted.artifacts.push(artifact(
+            "conditional_formatting",
+            "metadata/conditional_formatting.json",
+        ));
+        summary.push(format!("Conditional formatting rules: {count}."));
+    }
+
+    if !validation_json.is_empty() {
+        let count = validation_json.len();
+        let body = json!({
+            "schema_version": 1,
+            "validations": validation_json,
+        });
+        let mut bytes = serde_json::to_vec_pretty(&body).map_err(|error| {
+            invalid_xlsx(&format!("could not build data validation JSON: {error}"))
+        })?;
+        bytes.push(b'\n');
+        converted.files.push(OutputFile {
+            path: "metadata/data_validations.json".to_string(),
+            bytes,
+        });
+        converted
+            .artifacts
+            .push(artifact("data_validations", "metadata/data_validations.json"));
+        summary.push(format!("Data validations: {count}."));
     }
 
     if image_count > 0 {
@@ -439,13 +568,13 @@ impl Findings {
         if self.conditional {
             warnings.push(warning(
                 "CONDITIONAL_FORMATTING_NOT_EXTRACTED",
-                "Conditional formatting rules were not extracted.",
+                "Conditional formatting rules in an unsupported workbook extension were not extracted.",
             ));
         }
         if self.validation {
             warnings.push(warning(
                 "DATA_VALIDATION_NOT_EXTRACTED",
-                "Data validation rules were not extracted.",
+                "Data validation rules in an unsupported workbook extension were not extracted.",
             ));
         }
         if self.pivot {
@@ -517,7 +646,7 @@ impl Findings {
             warnings.push(warning(
                 "COMMENTS_NOT_EXTRACTED",
                 &format!(
-                    "The workbook has {} comment part(s); they were not extracted.",
+                    "{} comment part(s) could not be extracted or use a format this stage does not support.",
                     self.comments
                 ),
             ));
@@ -563,6 +692,7 @@ struct FormulaRecord {
     cached: Option<String>,
     cached_type: &'static str,
     status: &'static str,
+    shared_si: Option<u32>,
 }
 
 struct ParsedSheet {
@@ -574,8 +704,10 @@ struct ParsedSheet {
     hyperlinks: Vec<(String, String)>,
     drawing_rel: Option<String>,
     auto_filter: Option<String>,
-    has_conditional: bool,
-    has_validation: bool,
+    conditional_rules: Vec<ConditionalRule>,
+    data_validations: Vec<DataValidation>,
+    has_conditional_extension: bool,
+    has_validation_extension: bool,
     has_pivot: bool,
     shared_formula: bool,
     limit_reached: bool,
@@ -591,6 +723,7 @@ struct CellBuilder {
     inline: String,
     formula: String,
     formula_type: Option<String>,
+    shared_si: Option<u32>,
 }
 
 impl CellBuilder {
@@ -605,6 +738,180 @@ impl CellBuilder {
             inline: String::new(),
             formula: String::new(),
             formula_type: None,
+            shared_si: None,
+        })
+    }
+}
+
+fn read_formula_attrs(event: &BytesStart<'_>, builder: &mut CellBuilder) {
+    builder.formula_type = attr(event, "t");
+    builder.shared_si = if builder.formula_type.as_deref() == Some("shared") {
+        attr(event, "si").and_then(|value| value.parse::<u32>().ok())
+    } else {
+        None
+    };
+}
+
+#[derive(Clone)]
+struct CfValue {
+    kind: String,
+    value: Option<String>,
+}
+
+struct ConditionalRule {
+    sqref: String,
+    rule_type: String,
+    priority: Option<u32>,
+    operator: Option<String>,
+    text: Option<String>,
+    dxf_id: Option<u32>,
+    stop_if_true: bool,
+    formulas: Vec<String>,
+    cf_values: Vec<CfValue>,
+    colors: Vec<String>,
+    above_average: Option<bool>,
+    bottom: bool,
+    equal_average: Option<bool>,
+    percent: bool,
+    rank: Option<u32>,
+    std_dev: Option<u32>,
+    time_period: Option<String>,
+    icon_set: Option<String>,
+    show_value: Option<bool>,
+    reverse: Option<bool>,
+    show_icon_only: Option<bool>,
+    min_length: Option<u32>,
+    max_length: Option<u32>,
+}
+
+impl ConditionalRule {
+    fn from_event(event: &BytesStart<'_>, sqref: &str) -> Self {
+        let mut formulas = Vec::new();
+        if let Some(formula) = attr(event, "formula") {
+            formulas.push(formula);
+        }
+        Self {
+            sqref: sqref.to_string(),
+            rule_type: attr(event, "type").unwrap_or_default(),
+            priority: attr(event, "priority").and_then(|value| value.parse().ok()),
+            operator: attr(event, "operator"),
+            text: attr(event, "text"),
+            dxf_id: attr(event, "dxfId").and_then(|value| value.parse().ok()),
+            stop_if_true: attr_bool(event, "stopIfTrue").unwrap_or(false),
+            formulas,
+            cf_values: Vec::new(),
+            colors: Vec::new(),
+            above_average: attr_bool(event, "aboveAverage"),
+            bottom: attr_bool(event, "bottom").unwrap_or(false),
+            equal_average: attr_bool(event, "equalAverage"),
+            percent: attr_bool(event, "percent").unwrap_or(false),
+            rank: attr(event, "rank").and_then(|value| value.parse().ok()),
+            std_dev: attr(event, "stdDev").and_then(|value| value.parse().ok()),
+            time_period: attr(event, "timePeriod"),
+            icon_set: attr(event, "iconSet"),
+            show_value: attr_bool(event, "showValue"),
+            reverse: attr_bool(event, "reverse"),
+            show_icon_only: attr_bool(event, "showIconOnly"),
+            min_length: attr(event, "minLength").and_then(|value| value.parse().ok()),
+            max_length: attr(event, "maxLength").and_then(|value| value.parse().ok()),
+        }
+    }
+
+    fn to_json(&self, sheet: &str, dxfs: &[DxfStyle]) -> Value {
+        let style = self
+            .dxf_id
+            .and_then(|id| dxfs.get(id as usize))
+            .map(DxfStyle::to_json)
+            .unwrap_or(Value::Null);
+        let cf_values: Vec<Value> = self
+            .cf_values
+            .iter()
+            .map(|item| json!({"type": item.kind, "value": item.value}))
+            .collect();
+        json!({
+            "sheet": sheet,
+            "sqref": self.sqref.as_str(),
+            "type": self.rule_type.as_str(),
+            "priority": self.priority,
+            "operator": self.operator.as_deref(),
+            "text": self.text.as_deref(),
+            "dxf_id": self.dxf_id,
+            "style": style,
+            "stop_if_true": self.stop_if_true,
+            "above_average": self.above_average,
+            "bottom": self.bottom,
+            "equal_average": self.equal_average,
+            "percent": self.percent,
+            "rank": self.rank,
+            "std_dev": self.std_dev,
+            "time_period": self.time_period.as_deref(),
+            "icon_set": self.icon_set.as_deref(),
+            "show_value": self.show_value,
+            "reverse": self.reverse,
+            "show_icon_only": self.show_icon_only,
+            "min_length": self.min_length,
+            "max_length": self.max_length,
+            "formulas": self.formulas.as_slice(),
+            "cfvo": cf_values,
+            "colors": self.colors.as_slice(),
+        })
+    }
+}
+
+struct DataValidation {
+    sqref: String,
+    rule_type: String,
+    operator: Option<String>,
+    formula1: Option<String>,
+    formula2: Option<String>,
+    allow_blank: bool,
+    hide_drop_down: bool,
+    show_error_message: bool,
+    show_input_message: bool,
+    error_style: String,
+    error_title: Option<String>,
+    error: Option<String>,
+    prompt_title: Option<String>,
+    prompt: Option<String>,
+}
+
+impl DataValidation {
+    fn from_event(event: &BytesStart<'_>) -> Self {
+        Self {
+            sqref: attr(event, "sqref").unwrap_or_default(),
+            rule_type: attr(event, "type").unwrap_or_else(|| "none".to_string()),
+            operator: attr(event, "operator"),
+            formula1: None,
+            formula2: None,
+            allow_blank: attr_bool(event, "allowBlank").unwrap_or(false),
+            hide_drop_down: attr_bool(event, "showDropDown").unwrap_or(false),
+            show_error_message: attr_bool(event, "showErrorMessage").unwrap_or(false),
+            show_input_message: attr_bool(event, "showInputMessage").unwrap_or(false),
+            error_style: attr(event, "errorStyle").unwrap_or_else(|| "stop".to_string()),
+            error_title: attr(event, "errorTitle"),
+            error: attr(event, "error"),
+            prompt_title: attr(event, "promptTitle"),
+            prompt: attr(event, "prompt"),
+        }
+    }
+
+    fn to_json(&self, sheet: &str) -> Value {
+        json!({
+            "sheet": sheet,
+            "sqref": self.sqref.as_str(),
+            "type": self.rule_type.as_str(),
+            "operator": self.operator.as_deref(),
+            "formula1": self.formula1.as_deref(),
+            "formula2": self.formula2.as_deref(),
+            "allow_blank": self.allow_blank,
+            "hide_drop_down": self.hide_drop_down,
+            "show_error_message": self.show_error_message,
+            "show_input_message": self.show_input_message,
+            "error_style": self.error_style.as_str(),
+            "error_title": self.error_title.as_deref(),
+            "error": self.error.as_deref(),
+            "prompt_title": self.prompt_title.as_deref(),
+            "prompt": self.prompt.as_deref(),
         })
     }
 }
@@ -627,8 +934,10 @@ fn parse_sheet(
         hyperlinks: Vec::new(),
         drawing_rel: None,
         auto_filter: None,
-        has_conditional: false,
-        has_validation: false,
+        conditional_rules: Vec::new(),
+        data_validations: Vec::new(),
+        has_conditional_extension: false,
+        has_validation_extension: false,
         has_pivot: false,
         shared_formula: false,
         limit_reached: false,
@@ -639,84 +948,208 @@ fn parse_sheet(
     let mut in_value = false;
     let mut in_formula = false;
     let mut in_inline = false;
+    let mut cf_sqref: Option<String> = None;
+    let mut cf_rule: Option<ConditionalRule> = None;
+    let mut cf_formula: Option<String> = None;
+    let mut validation: Option<DataValidation> = None;
+    let mut validation_field: Option<&'static str> = None;
+    let mut ext_depth = 0u32;
 
     loop {
         match reader.read_event() {
-            Ok(Event::Start(event)) => match local_name(&event).as_str() {
-                "c" => {
-                    cell = CellBuilder::new(
-                        &attr(&event, "r").unwrap_or_default(),
-                        attr(&event, "t").unwrap_or_else(|| "n".to_string()),
-                        attr(&event, "s")
-                            .and_then(|value| value.parse().ok())
-                            .unwrap_or(0),
-                    );
-                    in_value = false;
-                    in_formula = false;
-                    in_inline = false;
-                }
-                "v" => in_value = true,
-                "f" => {
-                    in_formula = true;
-                    if let Some(builder) = cell.as_mut() {
-                        builder.formula_type = attr(&event, "t");
+            Ok(Event::Start(event)) => {
+                let name = local_name(&event);
+                if name == "extLst" {
+                    ext_depth += 1;
+                } else if ext_depth > 0 {
+                    if name == "conditionalFormatting" {
+                        parsed.has_conditional_extension = true;
+                    } else if name == "dataValidation" {
+                        parsed.has_validation_extension = true;
                     }
-                }
-                "is" => in_inline = true,
-                "row" => {
-                    if attr(&event, "hidden").as_deref() == Some("1")
-                        && let Some(row) = attr(&event, "r").and_then(|value| value.parse::<u32>().ok())
-                        && row > 0
-                    {
-                        parsed.hidden_rows.push(row - 1);
-                    }
-                }
-                "conditionalFormatting" => parsed.has_conditional = true,
-                "dataValidation" => parsed.has_validation = true,
-                "pivotTableParts" | "pivotTableDefinition" => parsed.has_pivot = true,
-                _ => {}
-            },
-            Ok(Event::Empty(event)) => match local_name(&event).as_str() {
-                "f" => {
-                    if let Some(builder) = cell.as_mut() {
-                        builder.formula_type = attr(&event, "t");
-                    }
-                }
-                "mergeCell" => {
-                    if let Some(reference) = attr(&event, "ref") {
-                        parsed.merges.push(reference);
-                    }
-                }
-                "col" => {
-                    if attr(&event, "hidden").as_deref() == Some("1") {
-                        let min = attr(&event, "min")
-                            .and_then(|value| value.parse::<u32>().ok())
-                            .unwrap_or(1);
-                        let max = attr(&event, "max")
-                            .and_then(|value| value.parse::<u32>().ok())
-                            .unwrap_or(min);
-                        if min > 0 && max >= min {
-                            parsed.hidden_columns.push(column_range(min - 1, max - 1));
+                } else {
+                    match name.as_str() {
+                        "c" => {
+                            cell = CellBuilder::new(
+                                &attr(&event, "r").unwrap_or_default(),
+                                attr(&event, "t").unwrap_or_else(|| "n".to_string()),
+                                attr(&event, "s")
+                                    .and_then(|value| value.parse().ok())
+                                    .unwrap_or(0),
+                            );
+                            in_value = false;
+                            in_formula = false;
+                            in_inline = false;
                         }
+                        "v" => in_value = true,
+                        "f" => {
+                            in_formula = true;
+                            if let Some(builder) = cell.as_mut() {
+                                read_formula_attrs(&event, builder);
+                            }
+                        }
+                        "is" => in_inline = true,
+                        "row" => {
+                            if attr(&event, "hidden").as_deref() == Some("1")
+                                && let Some(row) = attr(&event, "r")
+                                    .and_then(|value| value.parse::<u32>().ok())
+                                && row > 0
+                            {
+                                parsed.hidden_rows.push(row - 1);
+                            }
+                        }
+                        "conditionalFormatting" => {
+                            cf_sqref = Some(attr(&event, "sqref").unwrap_or_default());
+                        }
+                        "cfRule" => {
+                            let sqref = cf_sqref.clone().unwrap_or_default();
+                            cf_rule = Some(ConditionalRule::from_event(&event, &sqref));
+                        }
+                        "formula" if cf_rule.is_some() => {
+                            cf_formula = Some(String::new());
+                        }
+                        "cfvo" => {
+                            if let Some(rule) = cf_rule.as_mut() {
+                                rule.cf_values.push(CfValue {
+                                    kind: attr(&event, "type").unwrap_or_default(),
+                                    value: attr(&event, "val"),
+                                });
+                            }
+                        }
+                        "color" => {
+                            if let Some(rule) = cf_rule.as_mut()
+                                && let Some(color) = event_color(&event)
+                            {
+                                rule.colors.push(color);
+                            }
+                        }
+                        "iconSet" | "dataBar" => {
+                            if let Some(rule) = cf_rule.as_mut() {
+                                update_cf_container(rule, &event, &name);
+                            }
+                        }
+                        "dataValidation" => {
+                            validation = Some(DataValidation::from_event(&event));
+                            validation_field = None;
+                        }
+                        "formula1" if validation.is_some() => {
+                            validation_field = Some("formula1");
+                        }
+                        "formula2" if validation.is_some() => {
+                            validation_field = Some("formula2");
+                        }
+                        "pivotTableParts" | "pivotTableDefinition" => parsed.has_pivot = true,
+                        _ => {}
                     }
                 }
-                "hyperlink" => {
-                    if let (Some(reference), Some(rel)) = (attr(&event, "ref"), attr(&event, "id"))
-                    {
-                        parsed.hyperlinks.push((reference, rel));
+            }
+            Ok(Event::Empty(event)) => {
+                let name = local_name(&event);
+                if name == "extLst" {
+                    // An empty extLst has no extension rules.
+                } else if ext_depth > 0 {
+                    if name == "conditionalFormatting" {
+                        parsed.has_conditional_extension = true;
+                    } else if name == "dataValidation" {
+                        parsed.has_validation_extension = true;
+                    }
+                } else {
+                    match name.as_str() {
+                        "f" => {
+                            if let Some(builder) = cell.as_mut() {
+                                read_formula_attrs(&event, builder);
+                            }
+                        }
+                        "mergeCell" => {
+                            if let Some(reference) = attr(&event, "ref") {
+                                parsed.merges.push(reference);
+                            }
+                        }
+                        "col" => {
+                            if attr(&event, "hidden").as_deref() == Some("1") {
+                                let min = attr(&event, "min")
+                                    .and_then(|value| value.parse::<u32>().ok())
+                                    .unwrap_or(1);
+                                let max = attr(&event, "max")
+                                    .and_then(|value| value.parse::<u32>().ok())
+                                    .unwrap_or(min);
+                                if min > 0 && max >= min {
+                                    parsed.hidden_columns.push(column_range(min - 1, max - 1));
+                                }
+                            }
+                        }
+                        "hyperlink" => {
+                            if let (Some(reference), Some(rel)) =
+                                (attr(&event, "ref"), attr(&event, "id"))
+                            {
+                                parsed.hyperlinks.push((reference, rel));
+                            }
+                        }
+                        "drawing" => parsed.drawing_rel = attr(&event, "id"),
+                        "autoFilter" => parsed.auto_filter = attr(&event, "ref"),
+                        "cfRule" => {
+                            let sqref = cf_sqref.clone().unwrap_or_default();
+                            parsed
+                                .conditional_rules
+                                .push(ConditionalRule::from_event(&event, &sqref));
+                        }
+                        "cfvo" => {
+                            if let Some(rule) = cf_rule.as_mut() {
+                                rule.cf_values.push(CfValue {
+                                    kind: attr(&event, "type").unwrap_or_default(),
+                                    value: attr(&event, "val"),
+                                });
+                            }
+                        }
+                        "color" => {
+                            if let Some(rule) = cf_rule.as_mut()
+                                && let Some(color) = event_color(&event)
+                            {
+                                rule.colors.push(color);
+                            }
+                        }
+                        "formula" if cf_rule.is_some() => {
+                            if let Some(rule) = cf_rule.as_mut() {
+                                rule.formulas.push(String::new());
+                            }
+                        }
+                        "iconSet" | "dataBar" => {
+                            if let Some(rule) = cf_rule.as_mut() {
+                                update_cf_container(rule, &event, &name);
+                            }
+                        }
+                        "dataValidation" => {
+                            parsed
+                                .data_validations
+                                .push(DataValidation::from_event(&event));
+                        }
+                        "pivotTableParts" | "pivotTableDefinition" => parsed.has_pivot = true,
+                        _ => {}
                     }
                 }
-                "drawing" => parsed.drawing_rel = attr(&event, "id"),
-                "autoFilter" => parsed.auto_filter = attr(&event, "ref"),
-                "conditionalFormatting" => parsed.has_conditional = true,
-                "dataValidation" => parsed.has_validation = true,
-                "pivotTableParts" | "pivotTableDefinition" => parsed.has_pivot = true,
-                _ => {}
-            },
+            }
             Ok(Event::Text(event)) => {
                 let text = event
                     .unescape()
                     .map_err(|error| invalid_xlsx(&error.to_string()))?;
+                if let Some(buffer) = cf_formula.as_mut() {
+                    buffer.push_str(&text);
+                }
+                if let Some(field) = validation_field
+                    && let Some(rule) = validation.as_mut()
+                {
+                    match field {
+                        "formula1" => rule
+                            .formula1
+                            .get_or_insert_with(String::new)
+                            .push_str(&text),
+                        "formula2" => rule
+                            .formula2
+                            .get_or_insert_with(String::new)
+                            .push_str(&text),
+                        _ => {}
+                    }
+                }
                 if let Some(builder) = cell.as_mut() {
                     if in_value {
                         builder.value.push_str(&text);
@@ -728,8 +1161,26 @@ fn parse_sheet(
                 }
             }
             Ok(Event::CData(event)) => {
+                let text = String::from_utf8_lossy(&event);
+                if let Some(buffer) = cf_formula.as_mut() {
+                    buffer.push_str(&text);
+                }
+                if let Some(field) = validation_field
+                    && let Some(rule) = validation.as_mut()
+                {
+                    match field {
+                        "formula1" => rule
+                            .formula1
+                            .get_or_insert_with(String::new)
+                            .push_str(&text),
+                        "formula2" => rule
+                            .formula2
+                            .get_or_insert_with(String::new)
+                            .push_str(&text),
+                        _ => {}
+                    }
+                }
                 if let Some(builder) = cell.as_mut() {
-                    let text = String::from_utf8_lossy(&event);
                     if in_value {
                         builder.value.push_str(&text);
                     } else if in_formula {
@@ -739,27 +1190,128 @@ fn parse_sheet(
                     }
                 }
             }
-            Ok(Event::End(event)) => match end_name(&event).as_str() {
-                "v" => in_value = false,
-                "f" => in_formula = false,
-                "is" => in_inline = false,
-                "c" => {
-                    if let Some(builder) = cell.take() {
-                        finish_cell(builder, shared, formats, date1904, &mut parsed);
+            Ok(Event::End(event)) => {
+                let name = end_name(&event);
+                if name == "extLst" {
+                    ext_depth = ext_depth.saturating_sub(1);
+                } else if ext_depth == 0 {
+                    match name.as_str() {
+                        "v" => in_value = false,
+                        "f" => in_formula = false,
+                        "is" => in_inline = false,
+                        "c" => {
+                            if let Some(builder) = cell.take() {
+                                finish_cell(builder, shared, formats, date1904, &mut parsed);
+                            }
+                            in_value = false;
+                            in_formula = false;
+                            in_inline = false;
+                        }
+                        "formula" if cf_rule.is_some() => {
+                            if let Some(text) = cf_formula.take()
+                                && let Some(rule) = cf_rule.as_mut()
+                            {
+                                rule.formulas.push(text);
+                            }
+                        }
+                        "cfRule" => {
+                            if let Some(rule) = cf_rule.take() {
+                                parsed.conditional_rules.push(rule);
+                            }
+                        }
+                        "conditionalFormatting" => cf_sqref = None,
+                        "formula1" | "formula2" if validation.is_some() => {
+                            validation_field = None;
+                        }
+                        "dataValidation" => {
+                            if let Some(rule) = validation.take() {
+                                parsed.data_validations.push(rule);
+                            }
+                        }
+                        _ => {}
                     }
-                    in_value = false;
-                    in_formula = false;
-                    in_inline = false;
                 }
-                _ => {}
-            },
+            }
             Ok(Event::Eof) => break,
             Ok(_) => {}
             Err(error) => return Err(invalid_xlsx(&error.to_string())),
         }
     }
 
+    expand_shared_formulas(&mut parsed);
     Ok(parsed)
+}
+
+fn update_cf_container(rule: &mut ConditionalRule, event: &BytesStart<'_>, name: &str) {
+    match name {
+        "iconSet" => {
+            if let Some(value) = attr(event, "iconSet") {
+                rule.icon_set = Some(value);
+            }
+            if let Some(value) = attr_bool(event, "showValue") {
+                rule.show_value = Some(value);
+            }
+            if let Some(value) = attr_bool(event, "reverse") {
+                rule.reverse = Some(value);
+            }
+            if let Some(value) = attr_bool(event, "showIconOnly") {
+                rule.show_icon_only = Some(value);
+            }
+        }
+        "dataBar" => {
+            if let Some(value) = attr_bool(event, "showValue") {
+                rule.show_value = Some(value);
+            }
+            if let Some(value) = attr(event, "minLength").and_then(|value| value.parse().ok()) {
+                rule.min_length = Some(value);
+            }
+            if let Some(value) = attr(event, "maxLength").and_then(|value| value.parse().ok()) {
+                rule.max_length = Some(value);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn attr_bool(event: &BytesStart<'_>, name: &str) -> Option<bool> {
+    attr(event, name).map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+}
+
+fn event_color(event: &BytesStart<'_>) -> Option<String> {
+    color_string(
+        attr(event, "rgb").as_deref(),
+        attr(event, "theme").as_deref(),
+        attr(event, "tint").as_deref(),
+        attr(event, "indexed").as_deref(),
+        attr(event, "auto").as_deref(),
+    )
+}
+
+fn color_string(
+    rgb: Option<&str>,
+    theme: Option<&str>,
+    tint: Option<&str>,
+    indexed: Option<&str>,
+    auto: Option<&str>,
+) -> Option<String> {
+    if let Some(rgb) = rgb
+        && !rgb.is_empty()
+    {
+        return Some(rgb.to_string());
+    }
+    if let Some(theme) = theme {
+        return Some(match tint {
+            Some(tint) => format!("theme:{theme}:{tint}"),
+            None => format!("theme:{theme}"),
+        });
+    }
+    if let Some(indexed) = indexed {
+        return Some(format!("indexed:{indexed}"));
+    }
+    if auto.is_some() {
+        return Some("auto".to_string());
+    }
+    None
 }
 
 fn finish_cell(
@@ -806,13 +1358,10 @@ fn finish_cell(
         parsed.unapplied_formats += 1;
     }
 
-    let has_formula = !builder.formula.is_empty()
-        || builder.formula_type.as_deref() == Some("shared");
+    let shared = builder.formula_type.as_deref() == Some("shared");
+    let has_formula = !builder.formula.is_empty() || shared;
     if has_formula {
-        let (status, formula) = if builder.formula_type.as_deref() == Some("shared")
-            && builder.formula.is_empty()
-        {
-            parsed.shared_formula = true;
+        let (status, formula) = if shared && builder.formula.is_empty() {
             ("shared", None)
         } else if raw.trim().is_empty() {
             ("missing", Some(builder.formula.clone()))
@@ -835,6 +1384,7 @@ fn finish_cell(
                 _ => "number",
             },
             status,
+            shared_si: if shared { builder.shared_si } else { None },
         });
 
         if !raw.is_empty() {
@@ -851,6 +1401,246 @@ fn finish_cell(
             display,
         });
     }
+}
+
+struct SheetComment {
+    cell: String,
+    author: String,
+    text: String,
+}
+
+/// Read legacy cell comments from a `xl/comments*.xml` part.
+fn parse_comments(xml: &str) -> Result<Vec<SheetComment>, ConvertError> {
+    let root = xmltree::parse(xml)
+        .map_err(|error| invalid_xlsx(&format!("comment XML is not valid: {error}")))?;
+    let Some(comments) = root.child("comments") else {
+        return Ok(Vec::new());
+    };
+    let authors: Vec<String> = comments
+        .child("authors")
+        .map(|authors| {
+            authors
+                .children_named("author")
+                .map(|author| collapse_whitespace(&author.text()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut result = Vec::new();
+    let Some(list) = comments.child("commentList") else {
+        return Ok(result);
+    };
+    for comment in list.children_named("comment") {
+        let Some(cell) = comment.attr("ref") else {
+            continue;
+        };
+        let author = comment
+            .attr("authorId")
+            .and_then(|value| value.parse::<usize>().ok())
+            .and_then(|index| authors.get(index))
+            .cloned()
+            .unwrap_or_default();
+        let text = comment
+            .child("text")
+            .map(|text| collapse_whitespace(&text.text()))
+            .unwrap_or_default();
+        if text.is_empty() {
+            continue;
+        }
+        result.push(SheetComment {
+            cell: cell.to_string(),
+            author,
+            text,
+        });
+    }
+    Ok(result)
+}
+
+struct SharedFormula {
+    row: u32,
+    col: u32,
+    formula: String,
+}
+
+/// Fill in shared formula followers from the master cell that carries the
+/// formula text, shifting relative references by the cell offset.
+fn expand_shared_formulas(parsed: &mut ParsedSheet) {
+    let mut masters: HashMap<u32, SharedFormula> = HashMap::new();
+    for record in &parsed.formulas {
+        if let Some(si) = record.shared_si
+            && let Some(formula) = &record.formula
+            && let Some((row, col)) = parse_ref(&record.cell)
+        {
+            masters.entry(si).or_insert_with(|| SharedFormula {
+                row,
+                col,
+                formula: formula.clone(),
+            });
+        }
+    }
+
+    let mut unresolved = false;
+    for record in &mut parsed.formulas {
+        let Some(si) = record.shared_si else {
+            continue;
+        };
+        if record.formula.is_some() || record.status != "shared" {
+            continue;
+        }
+        let Some(master) = masters.get(&si) else {
+            unresolved = true;
+            continue;
+        };
+        let Some((row, col)) = parse_ref(&record.cell) else {
+            unresolved = true;
+            continue;
+        };
+        let row_delta = i64::from(row) - i64::from(master.row);
+        let col_delta = i64::from(col) - i64::from(master.col);
+        record.formula = Some(shift_formula(&master.formula, row_delta, col_delta));
+        record.status = if record.cached.is_some() {
+            "cached"
+        } else {
+            "missing"
+        };
+    }
+    parsed.shared_formula = unresolved;
+}
+
+/// Shift relative A1 references in a formula by a row and column offset.
+/// Absolute markers (`$`) stay fixed. String literals and quoted sheet names
+/// are copied unchanged.
+fn shift_formula(formula: &str, row_delta: i64, col_delta: i64) -> String {
+    if row_delta == 0 && col_delta == 0 {
+        return formula.to_string();
+    }
+    let bytes = formula.as_bytes();
+    let mut out = String::with_capacity(formula.len());
+    let mut index = 0usize;
+    let mut in_string = false;
+    let mut in_sheet = false;
+
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if in_string || in_sheet {
+            if byte.is_ascii() {
+                out.push(byte as char);
+                index += 1;
+            } else {
+                let character = formula[index..].chars().next().unwrap_or('\u{FFFD}');
+                out.push(character);
+                index += character.len_utf8();
+                continue;
+            }
+            if in_string && byte == b'"' {
+                if index < bytes.len() && bytes[index] == b'"' {
+                    out.push('"');
+                    index += 1;
+                    continue;
+                }
+                in_string = false;
+            } else if in_sheet && byte == b'\'' {
+                if index < bytes.len() && bytes[index] == b'\'' {
+                    out.push('\'');
+                    index += 1;
+                    continue;
+                }
+                in_sheet = false;
+            }
+            continue;
+        }
+        if byte == b'"' {
+            in_string = true;
+            out.push('"');
+            index += 1;
+            continue;
+        }
+        if byte == b'\'' {
+            in_sheet = true;
+            out.push('\'');
+            index += 1;
+            continue;
+        }
+
+        if byte == b'$' || byte.is_ascii_alphabetic() {
+            let start = index;
+            let col_absolute = byte == b'$';
+            let mut cursor = index + if col_absolute { 1 } else { 0 };
+            let letter_start = cursor;
+            while cursor < bytes.len()
+                && bytes[cursor].is_ascii_alphabetic()
+                && cursor - letter_start < 3
+            {
+                cursor += 1;
+            }
+            let letters = &formula[letter_start..cursor];
+            let mut row_absolute = false;
+            if cursor < bytes.len() && bytes[cursor] == b'$' {
+                row_absolute = true;
+                cursor += 1;
+            }
+            let digit_start = cursor;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+                cursor += 1;
+            }
+            let digits = &formula[digit_start..cursor];
+            let before_ok = start == 0
+                || !matches!(bytes[start - 1], b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.');
+            let after = bytes.get(cursor).copied();
+            let after_ok = !matches!(after, Some(b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'!' | b'('));
+
+            if before_ok
+                && after_ok
+                && !letters.is_empty()
+                && !digits.is_empty()
+                && letters.len() <= 3
+            {
+                let mut column = 0u32;
+                for letter in letters.bytes() {
+                    column = column * 26 + u32::from(letter.to_ascii_uppercase() - b'A' + 1);
+                }
+                let row: i64 = digits.parse().unwrap_or(0);
+                if (1..=16_384).contains(&column) && (1..=1_048_576).contains(&row) {
+                    let new_col = if col_absolute {
+                        i64::from(column)
+                    } else {
+                        i64::from(column) + col_delta
+                    };
+                    let new_row = if row_absolute {
+                        row
+                    } else {
+                        row + row_delta
+                    };
+                    if (1..=16_384).contains(&new_col) && (1..=1_048_576).contains(&new_row) {
+                        if col_absolute {
+                            out.push('$');
+                        }
+                        out.push_str(&column_letters((new_col - 1) as u32));
+                        if row_absolute {
+                            out.push('$');
+                        }
+                        out.push_str(&new_row.to_string());
+                        index = cursor;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        // Copy one full UTF-8 character when the byte is not ASCII.
+        if byte.is_ascii() {
+            out.push(byte as char);
+            index += 1;
+        } else {
+            let character = formula[index..].chars().next().unwrap_or('\u{FFFD}');
+            out.push(character);
+            index += character.len_utf8();
+        }
+    }
+    out
+}
+
+fn collapse_whitespace(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn parse_workbook(xml: &str) -> Result<WorkbookMeta, ConvertError> {
@@ -893,6 +1683,7 @@ fn parse_workbook(xml: &str) -> Result<WorkbookMeta, ConvertError> {
 
 struct Relationship {
     target: String,
+    kind: String,
 }
 
 fn parse_relationships(xml: &str) -> Result<HashMap<String, Relationship>, ConvertError> {
@@ -910,6 +1701,7 @@ fn parse_relationships(xml: &str) -> Result<HashMap<String, Relationship>, Conve
                         id,
                         Relationship {
                             target: attr(&event, "Target").unwrap_or_default(),
+                            kind: attr(&event, "Type").unwrap_or_default(),
                         },
                     );
                 }
@@ -976,10 +1768,95 @@ fn parse_shared_strings(xml: Option<&str>) -> Result<Vec<String>, ConvertError> 
     Ok(strings)
 }
 
-fn parse_styles(xml: Option<&str>) -> Result<Vec<String>, ConvertError> {
+#[derive(Default)]
+struct ParsedStyles {
+    formats: Vec<String>,
+    dxfs: Vec<DxfStyle>,
+}
+
+#[derive(Default)]
+struct DxfStyle {
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strikethrough: bool,
+    font_color: Option<String>,
+    fill_color: Option<String>,
+    number_format: Option<String>,
+}
+
+impl DxfStyle {
+    fn to_json(&self) -> Value {
+        json!({
+            "bold": self.bold,
+            "italic": self.italic,
+            "underline": self.underline,
+            "strikethrough": self.strikethrough,
+            "font_color": self.font_color.as_deref(),
+            "fill_color": self.fill_color.as_deref(),
+            "number_format": self.number_format.as_deref(),
+        })
+    }
+}
+
+fn parse_dxf_styles(xml: Option<&str>) -> Result<Vec<DxfStyle>, ConvertError> {
     let Some(xml) = xml else {
         return Ok(Vec::new());
     };
+    let root = xmltree::parse(xml)
+        .map_err(|error| invalid_xlsx(&format!("style XML is not valid: {error}")))?;
+    let Some(style_sheet) = root.child("styleSheet") else {
+        return Ok(Vec::new());
+    };
+    let Some(dxfs) = style_sheet.child("dxfs") else {
+        return Ok(Vec::new());
+    };
+    let mut styles = Vec::new();
+    for dxf in dxfs.children_named("dxf") {
+        let mut style = DxfStyle::default();
+        if let Some(font) = dxf.child("font") {
+            style.bold = flag_child(font, "b");
+            style.italic = flag_child(font, "i");
+            style.underline = flag_child(font, "u");
+            style.strikethrough = flag_child(font, "strike");
+            style.font_color = font.child("color").and_then(element_color);
+        }
+        if let Some(fill) = dxf.child("fill") {
+            let pattern = fill.child("patternFill").unwrap_or(fill);
+            style.fill_color = pattern
+                .child("bgColor")
+                .and_then(element_color)
+                .or_else(|| pattern.child("fgColor").and_then(element_color));
+        }
+        if let Some(num_fmt) = dxf.child("numFmt") {
+            style.number_format = num_fmt.attr("formatCode").map(str::to_string);
+        }
+        styles.push(style);
+    }
+    Ok(styles)
+}
+
+fn flag_child(parent: &xmltree::Element, name: &str) -> bool {
+    parent
+        .child(name)
+        .is_some_and(|element| !matches!(element.attr("val"), Some("0" | "false")))
+}
+
+fn element_color(element: &xmltree::Element) -> Option<String> {
+    color_string(
+        element.attr("rgb"),
+        element.attr("theme"),
+        element.attr("tint"),
+        element.attr("indexed"),
+        element.attr("auto"),
+    )
+}
+
+fn parse_styles(xml: Option<&str>) -> Result<ParsedStyles, ConvertError> {
+    let Some(xml) = xml else {
+        return Ok(ParsedStyles::default());
+    };
+    let dxfs = parse_dxf_styles(Some(xml))?;
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut custom: HashMap<u32, String> = HashMap::new();
@@ -1019,7 +1896,7 @@ fn parse_styles(xml: Option<&str>) -> Result<Vec<String>, ConvertError> {
         }
     }
 
-    Ok(format_ids
+    let formats = format_ids
         .into_iter()
         .map(|id| {
             custom
@@ -1027,7 +1904,8 @@ fn parse_styles(xml: Option<&str>) -> Result<Vec<String>, ConvertError> {
                 .cloned()
                 .unwrap_or_else(|| builtin_format(id).to_string())
         })
-        .collect())
+        .collect();
+    Ok(ParsedStyles { formats, dxfs })
 }
 
 fn builtin_format(id: u32) -> &'static str {
@@ -1787,6 +2665,35 @@ mod tests {
         let value = anchor_label(Some((3, 1)), Some((6, 10)));
         assert_eq!(value["from"], "D2");
         assert_eq!(value["to"], "G11");
+    }
+
+    #[test]
+    fn shifts_relative_formula_references() {
+        assert_eq!(shift_formula("A2+1", 2, 0), "A4+1");
+        assert_eq!(shift_formula("$A2+B$1", 1, 1), "$A3+C$1");
+        assert_eq!(shift_formula("SUM(A1:B2)", 1, 0), "SUM(A2:B3)");
+        assert_eq!(
+            shift_formula("Premium!A2+\"A1\"", 1, 0),
+            "Premium!A3+\"A1\""
+        );
+        assert_eq!(shift_formula("'Q1'!A2", 1, 0), "'Q1'!A3");
+        assert_eq!(shift_formula("LOG10(A1)", 1, 0), "LOG10(A2)");
+    }
+
+    #[test]
+    fn parses_legacy_comments_with_authors() {
+        let xml = r#"<?xml version="1.0"?>
+<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<authors><author>Ana</author><author>Budi</author></authors>
+<commentList>
+<comment ref="B2" authorId="1"><text><r><t>Periksa </t></r><r><t>nilai</t></r></text></comment>
+</commentList>
+</comments>"#;
+        let comments = parse_comments(xml).unwrap();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].cell, "B2");
+        assert_eq!(comments[0].author, "Budi");
+        assert_eq!(comments[0].text, "Periksa nilai");
     }
 
     #[test]

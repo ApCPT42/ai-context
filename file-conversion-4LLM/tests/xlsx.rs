@@ -121,6 +121,7 @@ const STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <cellXfs count="4">
 <xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="4"/><xf numFmtId="165"/>
 </cellXfs>
+<dxfs count="1"><dxf><font><b/><color rgb="FF9C0006"/></font><fill><patternFill><bgColor rgb="FFFFC7CE"/></patternFill></fill></dxf></dxfs>
 </styleSheet>"#;
 
 const BUILTIN_STYLES: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -163,7 +164,8 @@ const SHEET_ONE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </sheetData>
 <cols><col min="4" max="4" hidden="1"/></cols>
 <mergeCells count="1"><mergeCell ref="A5:B5"/></mergeCells>
-<conditionalFormatting sqref="B2"><cfRule type="cellIs" priority="1" operator="greaterThan" formula="1000"/></conditionalFormatting>
+<conditionalFormatting sqref="B2"><cfRule type="cellIs" dxfId="0" priority="1" operator="greaterThan"><formula>1000</formula></cfRule></conditionalFormatting>
+<dataValidations count="1"><dataValidation type="list" allowBlank="1" showErrorMessage="1" showDropDown="1" errorStyle="warning" errorTitle="Pilih" error="Nilai tidak valid" promptTitle="Pilihan" prompt="Pilih salah satu" sqref="C2:C4"><formula1>"Ya,Tidak"</formula1></dataValidation></dataValidations>
 <hyperlinks><hyperlink ref="A2" r:id="rId1"/></hyperlinks>
 </worksheet>"#;
 
@@ -309,17 +311,133 @@ fn xlsx_two_sheets_become_tables_and_formulas() {
     assert_eq!(formulas["formulas"][0]["cached"], "2");
     assert_eq!(formulas["formulas"][0]["status"], "cached");
 
+    let conditional_text = fs::read_to_string(
+        outcome.package_dir.join("metadata/conditional_formatting.json"),
+    )
+    .unwrap();
+    let conditional: serde_json::Value = serde_json::from_str(&conditional_text).unwrap();
+    let rule = &conditional["rules"][0];
+    assert_eq!(rule["sheet"], "Premium");
+    assert_eq!(rule["sqref"], "B2");
+    assert_eq!(rule["type"], "cellIs");
+    assert_eq!(rule["priority"], 1);
+    assert_eq!(rule["operator"], "greaterThan");
+    assert_eq!(rule["formulas"][0], "1000");
+    assert_eq!(rule["dxf_id"], 0);
+    assert_eq!(rule["style"]["bold"], true);
+    assert_eq!(rule["style"]["font_color"], "FF9C0006");
+    assert_eq!(rule["style"]["fill_color"], "FFFFC7CE");
+    assert_eq!(workbook["conditional_formatting_count"], 1);
+    assert_eq!(workbook["sheets"][0]["conditional_formatting"][0]["sqref"], "B2");
+
+    let validation_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/data_validations.json")).unwrap();
+    let validations: serde_json::Value = serde_json::from_str(&validation_text).unwrap();
+    let validation = &validations["validations"][0];
+    assert_eq!(validation["sheet"], "Premium");
+    assert_eq!(validation["sqref"], "C2:C4");
+    assert_eq!(validation["type"], "list");
+    assert_eq!(validation["formula1"], "\"Ya,Tidak\"");
+    assert!(validation["formula2"].is_null());
+    assert_eq!(validation["allow_blank"], true);
+    assert_eq!(validation["hide_drop_down"], true);
+    assert_eq!(validation["show_error_message"], true);
+    assert_eq!(validation["error_style"], "warning");
+    assert_eq!(validation["error_title"], "Pilih");
+    assert_eq!(validation["prompt"], "Pilih salah satu");
+    assert_eq!(workbook["data_validation_count"], 1);
+    assert_eq!(workbook["sheets"][0]["data_validations"][0]["sqref"], "C2:C4");
+
     let manifest = read_manifest(&outcome.package_dir);
     assert_eq!(manifest.source.format, "xlsx");
+    assert_eq!(manifest.status, Status::Success);
+    let codes: Vec<&str> = manifest
+        .warnings
+        .iter()
+        .map(|warning| warning.code.as_str())
+        .collect();
+    assert!(!codes.contains(&"CONDITIONAL_FORMATTING_NOT_EXTRACTED"));
+    assert!(!codes.contains(&"DATA_VALIDATION_NOT_EXTRACTED"));
+    assert!(outcome.package_dir.join("tables/Premium.csv").is_file());
+    assert_eq!(fs::read(&source).unwrap(), bytes);
+}
+
+const RICH_FORMATTING_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">
+<sheetData>
+<row r="1"><c r="A1"><v>10</v></c></row>
+</sheetData>
+<conditionalFormatting sqref="A1:A3">
+<cfRule type="colorScale" priority="1">
+<colorScale><cfvo type="min"/><cfvo type="percentile" val="50"/><cfvo type="max"/><color rgb="FFF8696B"/><color rgb="FFFFEB84"/><color rgb="FF63BE7B"/></colorScale>
+</cfRule>
+</conditionalFormatting>
+<conditionalFormatting sqref="B1:B3">
+<cfRule type="containsText" operator="containsText" text="catatan" priority="2"><formula>NOT(ISERROR(SEARCH("catatan",B1)))</formula></cfRule>
+</conditionalFormatting>
+<conditionalFormatting sqref="D1:D3">
+<cfRule type="iconSet" priority="3"><iconSet iconSet="3Arrows" showValue="0" reverse="1"><cfvo type="percent" val="0"/><cfvo type="percent" val="33"/><cfvo type="percent" val="67"/></iconSet></cfRule>
+</conditionalFormatting>
+<extLst>
+<ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}">
+<x14:dataValidations count="1"><x14:dataValidation type="list" sqref="C1"><x14:formula1><xm:f xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">Sheet1!$A$1:$A$2</xm:f></x14:formula1></x14:dataValidation></x14:dataValidations>
+</ext>
+</extLst>
+</worksheet>"#;
+
+#[test]
+fn xlsx_extracts_color_scales_text_rules_and_warns_on_extension_rules() {
+    let root = TempRoot::new("rich-conditional");
+    let output = root.output();
+    let workbook = workbook_xml(r#"<sheet name="Format" sheetId="1" r:id="rId1"/>"#);
+    let rels = workbook_rels(1);
+    let bytes = xlsx(&[
+        ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/styles.xml", STYLES.as_bytes()),
+        ("xl/worksheets/sheet1.xml", RICH_FORMATTING_SHEET.as_bytes()),
+    ]);
+    let source = root.file("format-rule.xlsx", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xlsx-rich-conditional",
+    ))
+    .unwrap();
+
+    let conditional_text = fs::read_to_string(
+        outcome.package_dir.join("metadata/conditional_formatting.json"),
+    )
+    .unwrap();
+    let conditional: serde_json::Value = serde_json::from_str(&conditional_text).unwrap();
+    let rules = conditional["rules"].as_array().unwrap();
+    assert_eq!(rules.len(), 3);
+    assert_eq!(rules[0]["type"], "colorScale");
+    assert_eq!(rules[0]["cfvo"][0]["type"], "min");
+    assert_eq!(rules[0]["cfvo"][1]["type"], "percentile");
+    assert_eq!(rules[0]["cfvo"][1]["value"], "50");
+    assert_eq!(rules[0]["colors"][0], "FFF8696B");
+    assert_eq!(rules[0]["colors"][2], "FF63BE7B");
+    assert_eq!(rules[1]["type"], "containsText");
+    assert_eq!(rules[1]["text"], "catatan");
+    assert_eq!(rules[1]["formulas"][0], "NOT(ISERROR(SEARCH(\"catatan\",B1)))");
+    assert_eq!(rules[2]["type"], "iconSet");
+    assert_eq!(rules[2]["icon_set"], "3Arrows");
+    assert_eq!(rules[2]["show_value"], false);
+    assert_eq!(rules[2]["reverse"], true);
+    assert_eq!(rules[2]["cfvo"][2]["value"], "67");
+
+    let manifest = read_manifest(&outcome.package_dir);
     assert_eq!(manifest.status, Status::Partial);
     let codes: Vec<&str> = manifest
         .warnings
         .iter()
         .map(|warning| warning.code.as_str())
         .collect();
-    assert!(codes.contains(&"CONDITIONAL_FORMATTING_NOT_EXTRACTED"));
-    assert!(outcome.package_dir.join("tables/Premium.csv").is_file());
-    assert_eq!(fs::read(&source).unwrap(), bytes);
+    assert!(!codes.contains(&"CONDITIONAL_FORMATTING_NOT_EXTRACTED"));
+    assert!(codes.contains(&"DATA_VALIDATION_NOT_EXTRACTED"));
 }
 
 #[test]
@@ -444,6 +562,126 @@ fn large_images_are_skipped_with_a_warning() {
 
     let table = fs::read_to_string(outcome.package_dir.join("tables/Premium.csv")).unwrap();
     assert!(table.contains("KODE,PREMI"));
+}
+
+const SHARED_FORMULA_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>NILAI</t></is></c><c r="B1" t="inlineStr"><is><t>KALI DUA</t></is></c></row>
+<row r="2"><c r="A2"><v>2</v></c><c r="B2"><f t="shared" ref="B2:B3" si="0">A2*2</f><v>4</v></c></row>
+<row r="3"><c r="A3"><v>3</v></c><c r="B3"><f t="shared" si="0"/><v>6</v></c></row>
+<row r="4"><c r="A4"><v>5</v></c><c r="B4"><f t="shared" ref="B4:B4" si="1">$A$2+A4</f><v>7</v></c></row>
+</sheetData>
+</worksheet>"#;
+
+#[test]
+fn xlsx_expands_shared_formulas() {
+    let root = TempRoot::new("shared-formula");
+    let output = root.output();
+    let workbook = workbook_xml(r#"<sheet name="Hitung" sheetId="1" r:id="rId1"/>"#);
+    let rels = workbook_rels(1);
+    let bytes = xlsx(&[
+        ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", SHARED_FORMULA_SHEET.as_bytes()),
+    ]);
+    let source = root.file("hitung.xlsx", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xlsx-shared",
+    ))
+    .unwrap();
+
+    let formulas_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/formulas.json")).unwrap();
+    let formulas: serde_json::Value = serde_json::from_str(&formulas_text).unwrap();
+    let records = formulas["formulas"].as_array().unwrap();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0]["cell"], "B2");
+    assert_eq!(records[0]["formula"], "A2*2");
+    assert_eq!(records[1]["cell"], "B3");
+    assert_eq!(records[1]["formula"], "A3*2");
+    assert_eq!(records[1]["status"], "cached");
+    assert_eq!(records[2]["formula"], "$A$2+A4");
+    assert!(
+        outcome
+            .manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "SHARED_FORMULA_NOT_EXPANDED"),
+        "{:?}",
+        outcome.manifest.warnings
+    );
+}
+
+const COMMENTS_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>HARGA</t></is></c></row>
+<row r="2"><c r="A2"><v>100</v></c></row>
+</sheetData>
+</worksheet>"#;
+
+const COMMENTS_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments1.xml"/>
+</Relationships>"#;
+
+const COMMENTS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<authors><author>Ana</author><author>Budi</author></authors>
+<commentList>
+<comment ref="A2" authorId="1"><text><r><t>Periksa harga ini</t></r></text></comment>
+</commentList>
+</comments>"#;
+
+#[test]
+fn xlsx_extracts_legacy_cell_comments() {
+    let root = TempRoot::new("comments");
+    let output = root.output();
+    let workbook = workbook_xml(r#"<sheet name="Harga" sheetId="1" r:id="rId1"/>"#);
+    let rels = workbook_rels(1);
+    let bytes = xlsx(&[
+        ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", COMMENTS_SHEET.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", COMMENTS_RELS.as_bytes()),
+        ("xl/comments1.xml", COMMENTS_XML.as_bytes()),
+    ]);
+    let source = root.file("komentar.xlsx", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xlsx-comments",
+    ))
+    .unwrap();
+
+    let comments_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/comments.json")).unwrap();
+    let comments: serde_json::Value = serde_json::from_str(&comments_text).unwrap();
+    assert_eq!(comments["comments"][0]["sheet"], "Harga");
+    assert_eq!(comments["comments"][0]["cell"], "A2");
+    assert_eq!(comments["comments"][0]["author"], "Budi");
+    assert_eq!(comments["comments"][0]["text"], "Periksa harga ini");
+
+    let workbook_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/workbook.json")).unwrap();
+    let workbook: serde_json::Value = serde_json::from_str(&workbook_text).unwrap();
+    assert_eq!(workbook["comment_count"], 1);
+    assert_eq!(workbook["sheets"][0]["comments"][0]["cell"], "A2");
+    assert_eq!(outcome.manifest.status, Status::Success);
+    assert!(
+        outcome
+            .manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "COMMENTS_NOT_EXTRACTED")
+    );
 }
 
 #[test]

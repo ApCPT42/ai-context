@@ -143,6 +143,32 @@ fn build_pdf_with_image() -> Vec<u8> {
     ])
 }
 
+fn build_pdf_with_large_image() -> Vec<u8> {
+    let image = [0xFFu8, 0x00, 0x00];
+    let content = b"BT /F1 14 Tf 72 720 Td (Halo besar) Tj ET q 8 0 0 8 72 680 cm /Im1 Do Q";
+    let mut image_object = format!(
+        "<< /Type /XObject /Subtype /Image /Width 6000 /Height 6000 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length {} >>\nstream\n",
+        image.len()
+    )
+    .into_bytes();
+    image_object.extend_from_slice(&image);
+    image_object.extend_from_slice(b"\nendstream");
+
+    let mut content_object = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+    content_object.extend_from_slice(content);
+    content_object.extend_from_slice(b"\nendstream");
+
+    assemble_pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [5 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+        image_object,
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> /XObject << /Im1 4 0 R >> >> /Contents 6 0 R >>".to_vec(),
+        content_object,
+    ])
+}
+
 fn scanned_pdf() -> Vec<u8> {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
@@ -213,6 +239,34 @@ fn installed_ocr_packs_have_supported_tags() {
 }
 
 #[test]
+fn pdf_large_image_is_skipped_before_render() {
+    let root = TempRoot::new("large-image");
+    let output = root.output();
+    let source = root.file("besar.pdf", &build_pdf_with_large_image());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pdf-large-image",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Halo besar"), "{content}");
+    assert!(!outcome.package_dir.join("images").exists());
+    assert!(
+        outcome
+            .manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "IMAGES_NOT_EXTRACTED"
+                && warning.message.contains("could not be extracted")),
+        "{:?}",
+        outcome.manifest.warnings
+    );
+}
+
+#[test]
 fn scanned_pdf_uses_the_chosen_english_ocr_pack() {
     if !file_conversion_4llm::ocr_engine_available(OcrLanguage::En) {
         eprintln!("skipping OCR test: no English Windows OCR language pack is installed");
@@ -273,10 +327,9 @@ fn missing_chosen_ocr_pack_is_reported() {
     )
     .unwrap();
 
-    assert_eq!(
-        fs::read(outcome.package_dir.join("content.md")).unwrap(),
-        Vec::<u8>::new()
-    );
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(!content.contains("## Page"), "{content}");
+    assert!(content.contains("## Images"), "{content}");
     let manifest = read_manifest(&outcome.package_dir);
     assert_eq!(manifest.status, Status::Partial);
     assert!(
@@ -290,7 +343,7 @@ fn missing_chosen_ocr_pack_is_reported() {
 }
 
 #[test]
-fn pdf_images_are_reported() {
+fn pdf_images_are_extracted() {
     let root = TempRoot::new("images");
     let output = root.output();
     let bytes = build_pdf_with_image();
@@ -305,6 +358,19 @@ fn pdf_images_are_reported() {
 
     let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
     assert!(content.contains("Halo gambar"), "{content}");
+    assert!(content.contains("## Images"), "{content}");
+    assert!(content.contains("![image](images/image_1.png)"), "{content}");
+
+    let image = fs::read(outcome.package_dir.join("images/image_1.png")).unwrap();
+    assert!(image.starts_with(b"\x89PNG\r\n\x1a\n"), "not a PNG image");
+
+    let metadata_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/images.json")).unwrap();
+    let metadata: serde_json::Value = serde_json::from_str(&metadata_text).unwrap();
+    assert_eq!(metadata["images"][0]["page"], 1);
+    assert_eq!(metadata["images"][0]["path"], "images/image_1.png");
+    assert_eq!(metadata["images"][0]["width"], 1);
+    assert_eq!(metadata["images"][0]["height"], 1);
 
     let manifest = read_manifest(&outcome.package_dir);
     assert_eq!(manifest.status, Status::Partial);
@@ -312,7 +378,15 @@ fn pdf_images_are_reported() {
         manifest
             .warnings
             .iter()
-            .any(|warning| warning.code == "IMAGES_NOT_EXTRACTED"),
+            .any(|warning| warning.code == "LAYOUT_NOT_RECONSTRUCTED"),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "IMAGES_NOT_EXTRACTED"),
         "{:?}",
         manifest.warnings
     );
@@ -337,10 +411,8 @@ fn scanned_pdf_is_partial_with_a_no_text_warning() {
     ))
     .unwrap();
 
-    assert_eq!(
-        fs::read(outcome.package_dir.join("content.md")).unwrap(),
-        Vec::<u8>::new()
-    );
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.is_empty(), "{content}");
     let manifest = read_manifest(&outcome.package_dir);
     assert_eq!(manifest.status, Status::Partial);
     assert!(manifest.warnings.iter().any(|item| item.code == "PAGE_NO_TEXT"));

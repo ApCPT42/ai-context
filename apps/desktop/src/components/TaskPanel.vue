@@ -5,9 +5,11 @@ import {
   describeIpcError,
   describePhase,
   installedOcrPacks,
+  openResult,
   pickDirectory,
   pickFiles,
   revealResult,
+  scanConversionSources,
   type FileOutcome,
   type FileStatus,
   type OcrLanguage,
@@ -33,6 +35,9 @@ const SUPPORTED_EXTENSIONS = [
   "xls",
   "rtf",
   "odt",
+  "png",
+  "jpg",
+  "jpeg",
 ];
 
 const OCR_LANGUAGES: ReadonlyArray<{ value: OcrLanguage; label: string }> = [
@@ -65,8 +70,8 @@ const {
   cancel,
 } = useTask("conversion");
 
-const hasPdfSources = computed(() =>
-  sources.value.some((path) => path.toLowerCase().endsWith(".pdf")),
+const needsOcrSources = computed(() =>
+  sources.value.some((path) => /\.(pdf|png|jpe?g)$/i.test(path)),
 );
 
 const ocrOptions = computed(() =>
@@ -86,7 +91,7 @@ const installedOcrSummary = computed(() =>
 );
 
 const ocrBlocked = computed(
-  () => hasPdfSources.value && !ocrPacksLoading.value && ocrLanguage.value === "",
+  () => needsOcrSources.value && !ocrPacksLoading.value && ocrLanguage.value === "",
 );
 
 const ready = computed(
@@ -95,7 +100,7 @@ const ready = computed(
     outputDir.value.trim() !== "" &&
     sources.value.length > 0 &&
     !(
-      hasPdfSources.value &&
+      needsOcrSources.value &&
       (ocrPacksLoading.value || ocrLanguage.value === "")
     ),
 );
@@ -218,6 +223,46 @@ async function reveal(file: FileOutcome) {
   }
 }
 
+async function openPackage(file: FileOutcome) {
+  if (!file.artifact) {
+    return;
+  }
+  errorText.value = "";
+  try {
+    await openResult(file.artifact);
+  } catch (error) {
+    errorText.value = describeIpcError(error);
+  }
+}
+
+async function addFolder() {
+  errorText.value = "";
+  dropNotice.value = "";
+  try {
+    const folder = await pickDirectory("Pilih folder sumber");
+    if (!folder) {
+      return;
+    }
+    const scan = await scanConversionSources(folder);
+    addPaths(scan.files);
+    const parts: string[] = [];
+    if (scan.files.length > 0) {
+      parts.push(`${scan.files.length} file ditemukan di folder dan subfoldernya.`);
+    } else {
+      parts.push("Tidak ada file yang didukung di folder itu.");
+    }
+    if (scan.skipped > 0) {
+      parts.push(`${scan.skipped} file atau folder dilewati.`);
+    }
+    if (scan.truncated) {
+      parts.push("Batas 5000 file tercapai; sebagian folder belum diperiksa.");
+    }
+    dropNotice.value = parts.join(" ");
+  } catch (error) {
+    errorText.value = describeIpcError(error);
+  }
+}
+
 async function chooseFolder() {
   errorText.value = "";
   try {
@@ -312,7 +357,7 @@ onUnmounted(() => {
 });
 
 async function run() {
-  if (hasPdfSources.value && !ocrLanguage.value) {
+  if (needsOcrSources.value && !ocrLanguage.value) {
     return;
   }
   await start({
@@ -328,8 +373,8 @@ async function run() {
   <div class="panel">
     <h2>Konversi file</h2>
     <p class="panel-note">
-      Pilih file TXT, Markdown, SQL, HTML, PDF, DOC, DOCX, PPTX, RTF, ODT, CSV, JSON, XML, XLSX, atau XLS. Setiap file menjadi satu paket di folder
-      output. File sumber tidak diubah, dan paket lama tidak ditimpa. OCR hanya dipakai untuk halaman PDF tanpa teks.
+      Pilih file TXT, Markdown, SQL, HTML, PDF, DOC, DOCX, PPTX, RTF, ODT, CSV, JSON, XML, XLSX, XLS, PNG, atau JPG. Setiap file menjadi satu paket di folder
+      output. File sumber tidak diubah, dan paket lama tidak ditimpa. OCR hanya dipakai untuk halaman PDF tanpa teks dan untuk gambar PNG/JPG. Pakai Tambah folder untuk mengambil file dari folder beserta subfoldernya.
     </p>
 
     <div
@@ -354,6 +399,14 @@ async function run() {
         @click="addFiles"
       >
         Tambah file
+      </button>
+      <button
+        type="button"
+        class="button"
+        :disabled="busy"
+        @click="addFolder"
+      >
+        Tambah folder
       </button>
       <span class="field-label">{{ sources.length }} file dipilih</span>
     </div>
@@ -391,7 +444,7 @@ async function run() {
 
     <div class="field">
       <label class="inline-field">
-        Bahasa OCR PDF
+        Bahasa OCR PDF dan gambar
         <select
           v-model="ocrLanguage"
           class="select"
@@ -416,7 +469,7 @@ async function run() {
       <template v-if="ocrPacksLoading">Memeriksa paket OCR Windows...</template>
       <template v-else-if="installedOcrSummary">
         Paket OCR terpasang: {{ installedOcrSummary }}. Bahasa yang dipilih dipakai untuk halaman PDF
-        tanpa teks.
+        tanpa teks dan untuk gambar PNG/JPG.
       </template>
       <template v-else>Tidak ada paket OCR Windows terpasang.</template>
     </p>
@@ -424,7 +477,7 @@ async function run() {
       Gagal memeriksa paket OCR: {{ ocrPacksError }}
     </p>
     <p v-if="ocrBlocked" class="panel-note warning-text">
-      Pilih file non-PDF atau pasang paket OCR Windows untuk memulai konversi PDF.
+      Pasang paket OCR Windows untuk memulai konversi PDF tanpa teks atau gambar PNG/JPG.
     </p>
 
     <div class="field">
@@ -479,15 +532,28 @@ async function run() {
           <span v-else-if="file.message" class="result-error">
             {{ file.code }}: {{ file.message }}
           </span>
+          <ul v-if="file.warnings.length" class="result-warnings">
+            <li v-for="warning in file.warnings" :key="warning.code + warning.message">
+              <code>{{ warning.code }}</code>: {{ warning.message }}
+            </li>
+          </ul>
         </div>
-        <button
-          v-if="file.artifact"
-          type="button"
-          class="button button-small result-action"
-          @click="reveal(file)"
-        >
-          Tampilkan di Explorer
-        </button>
+        <div v-if="file.artifact" class="result-actions">
+          <button
+            type="button"
+            class="button button-small"
+            @click="openPackage(file)"
+          >
+            Buka paket
+          </button>
+          <button
+            type="button"
+            class="button button-small"
+            @click="reveal(file)"
+          >
+            Tampilkan di Explorer
+          </button>
+        </div>
       </li>
     </ul>
   </div>

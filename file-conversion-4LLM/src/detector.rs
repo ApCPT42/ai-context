@@ -27,6 +27,8 @@ pub enum Format {
     Xls,
     Rtf,
     Odt,
+    Png,
+    Jpg,
 }
 
 impl Format {
@@ -48,8 +50,38 @@ impl Format {
             Self::Xls => "xls",
             Self::Rtf => "rtf",
             Self::Odt => "odt",
+            Self::Png => "png",
+            Self::Jpg => "jpg",
         }
     }
+}
+
+/// True when the extension (without the dot) has a converter.
+pub fn is_supported_extension(extension: &str) -> bool {
+    format_from_extension(&extension.to_ascii_lowercase()).is_some()
+}
+
+fn format_from_extension(extension: &str) -> Option<Format> {
+    Some(match extension {
+        "txt" => Format::Txt,
+        "md" | "markdown" => Format::Md,
+        "sql" => Format::Sql,
+        "csv" => Format::Csv,
+        "json" => Format::Json,
+        "xml" => Format::Xml,
+        "html" | "htm" => Format::Html,
+        "pdf" => Format::Pdf,
+        "doc" => Format::Doc,
+        "docx" => Format::Docx,
+        "pptx" => Format::Pptx,
+        "xlsx" => Format::Xlsx,
+        "xls" => Format::Xls,
+        "rtf" => Format::Rtf,
+        "odt" => Format::Odt,
+        "png" => Format::Png,
+        "jpg" | "jpeg" => Format::Jpg,
+        _ => return None,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,26 +120,10 @@ pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
         .unwrap_or_default()
         .to_ascii_lowercase();
 
-    let format = match extension.as_str() {
-        "txt" => Format::Txt,
-        "md" | "markdown" => Format::Md,
-        "sql" => Format::Sql,
-        "csv" => Format::Csv,
-        "json" => Format::Json,
-        "xml" => Format::Xml,
-        "html" | "htm" => Format::Html,
-        "pdf" => Format::Pdf,
-        "doc" => Format::Doc,
-        "docx" => Format::Docx,
-        "pptx" => Format::Pptx,
-        "xlsx" => Format::Xlsx,
-        "xls" => Format::Xls,
-        "rtf" => Format::Rtf,
-        "odt" => Format::Odt,
-        _ => {
-            return Err(ConvertError::UnsupportedFormat { extension });
-        }
-    };
+    let format = format_from_extension(&extension)
+        .ok_or_else(|| ConvertError::UnsupportedFormat {
+            extension: extension.clone(),
+        })?;
 
     let head = read_head(path)?;
     if let Some(kind) = sniff_binary(&head) {
@@ -117,6 +133,8 @@ pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
             Format::Xlsx | Format::Docx | Format::Pptx | Format::Odt => kind.contains("ZIP"),
             Format::Doc | Format::Xls => kind.contains("legacy Office"),
             Format::Pdf => kind.contains("PDF"),
+            Format::Png => kind.contains("PNG"),
+            Format::Jpg => kind.contains("JPEG"),
             _ => false,
         };
         if !allowed {
