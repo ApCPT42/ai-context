@@ -130,6 +130,36 @@ fn docx_with_unreferenced_note() -> Vec<u8> {
     ])
 }
 
+fn docx_with_comments() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body><w:p><w:r><w:t xml:space="preserve">Halo </w:t></w:r><w:commentRangeStart w:id="1"/><w:r><w:t>dunia</w:t></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r></w:p></w:body>
+</w:document>"#;
+    let comments = r#"<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:comment w:id="1" w:author="Ana" w:date="2026-12-15T09:00:00Z">
+  <w:p><w:r><w:t>Perlu dicek</w:t></w:r></w:p>
+</w:comment>
+</w:comments>"#;
+
+    package_bytes(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/comments.xml", comments.as_bytes()),
+    ])
+}
+
+fn docx_with_unreferenced_comment() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body><w:p><w:r><w:t>Halo</w:t></w:r></w:p></w:body>
+</w:document>"#;
+    let comments = r#"<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:comment w:id="1" w:author="Ana"><w:p><w:r><w:t>Tanpa rujukan</w:t></w:r></w:p></w:comment>
+</w:comments>"#;
+
+    package_bytes(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/comments.xml", comments.as_bytes()),
+    ])
+}
+
 fn docx_with_empty_notes() -> Vec<u8> {
     let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
 <w:body><w:p><w:r><w:t>Halo</w:t></w:r></w:p></w:body>
@@ -388,6 +418,67 @@ fn docx_empty_notes_part_is_not_partial() {
             .warnings
             .iter()
             .any(|warning| warning.code == "NOTES_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn docx_comments_are_extracted_into_markdown() {
+    let root = TempRoot::new("docx-comments");
+    let output = root.output();
+    let source = root.file("berkomentar.docx", &docx_with_comments());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-comments",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Halo dunia[^c1]"), "{content}");
+    assert!(
+        content.contains("## Comments\n\n[^c1]: Ana: Perlu dicek"),
+        "{content}"
+    );
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success);
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "COMMENTS_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn docx_unreferenced_comment_is_reported() {
+    let root = TempRoot::new("docx-comment-no-ref");
+    let output = root.output();
+    let source = root.file("tanpakomentar.docx", &docx_with_unreferenced_comment());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-comment-no-ref",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(!content.contains("Tanpa rujukan"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "COMMENTS_NOT_EXTRACTED"
+                && warning.message.contains("1 comment(s)")),
         "{:?}",
         manifest.warnings
     );

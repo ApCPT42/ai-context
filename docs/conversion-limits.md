@@ -27,8 +27,12 @@ setiap paket.
   `## Endnotes`. Setiap catatan memakai penanda `[^n]` pada teks dan baris
   `[^n]: isi` di bagian akhir. Catatan tanpa rujukan di teks tidak diekstrak
   dan diberi peringatan `NOTES_NOT_EXTRACTED`.
-- Komentar, macro, tabel bersarang, dan objek tertanam tidak diekstrak.
-  Peringatan sesuai jenisnya.
+- Komentar diekstrak ke bagian `## Comments`. Setiap komentar memakai penanda
+  `[^c1]`, `[^c2]`, dan seterusnya pada teks, dengan baris
+  `[^c1]: Nama: isi` di bagian akhir. Komentar tanpa rujukan di teks tidak
+  diekstrak dan diberi peringatan `COMMENTS_NOT_EXTRACTED`.
+- Macro, tabel bersarang, dan objek tertanam tidak diekstrak. Peringatan sesuai
+  jenisnya.
 - Gambar disalin ke `images/`. Teks alternatif dipakai bila ada.
 
 ## Batas PDF
@@ -65,7 +69,7 @@ setiap paket.
 
 - Ukuran input maksimum 64 MiB.
 - File `.doc` butuh LibreOffice lokal. Tanpa LibreOffice, file ditolak dengan
-  pesan yang jelas.
+  pesan yang jelas. Setiap konversi `.doc` memakai profil LibreOffice sementara.
 - Macro tidak dibaca atau dijalankan.
 - Gambar dan tautan remote tidak diunduh.
 - File Office yang dilindungi password belum diuji.
@@ -85,3 +89,8 @@ setiap paket.
   sebagai nilai. Sebelumnya daftar seri kosong.
 - Catatan kaki dan catatan akhir DOCX sekarang ditulis ke Markdown dengan
   penanda `[^n]`. Sebelumnya hanya ada peringatan dan isi catatan hilang.
+- Komentar DOCX sekarang ditulis ke Markdown dengan penanda `[^c1]`, `[^c2]`,
+  dan seterusnya. Sebelumnya hanya ada peringatan dan isi komentar hilang.
+- Konversi `.doc` sekarang memakai profil LibreOffice sementara tanpa cek update
+  dan menunggu file DOCX selesai ditulis. Sebelumnya konversi bisa gagal atau
+  menunggu lama saat LibreOffice lain sedang berjalan.

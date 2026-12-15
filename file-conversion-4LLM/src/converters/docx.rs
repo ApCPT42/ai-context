@@ -28,9 +28,9 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     let rels = ooxml::relationships(&mut zip, "word/document.xml")
         .map_err(|error| invalid(&error))?;
     let macro_present = zip.file_names().any(|name| name == "word/vbaProject.bin");
-    let comments_present = zip.file_names().any(|name| name == "word/comments.xml");
     let footnotes = read_notes(&mut zip, "word/footnotes.xml", "footnotes", "footnote")?;
     let endnotes = read_notes(&mut zip, "word/endnotes.xml", "endnotes", "endnote")?;
+    let comments = read_comments(&mut zip)?;
 
     let mut renderer = Renderer {
         styles,
@@ -41,6 +41,9 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         endnotes,
         note_numbers: HashMap::new(),
         note_order: Vec::new(),
+        comments,
+        comment_numbers: HashMap::new(),
+        comment_order: Vec::new(),
         media: MediaStore::default(),
         blocks: Vec::new(),
         paragraphs: 0,
@@ -102,14 +105,9 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             "The document contains macros. They were not read or run.",
         ));
     }
-    if comments_present {
-        warnings.push(warning(
-            "COMMENTS_NOT_EXTRACTED",
-            "The document has comments; this stage does not extract them.",
-        ));
-    }
     let footnote_lines = note_lines(&renderer, true);
     let endnote_lines = note_lines(&renderer, false);
+    let comment_lines = comment_lines(&renderer);
     let extracted_notes = footnote_lines.len() + endnote_lines.len();
     let remaining_notes =
         renderer.footnotes.len() + renderer.endnotes.len() - extracted_notes;
@@ -118,6 +116,16 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             "NOTES_NOT_EXTRACTED",
             &format!(
                 "{remaining_notes} note(s) were not extracted because the body text has no reference to them."
+            ),
+        ));
+    }
+    let extracted_comments = comment_lines.len();
+    let remaining_comments = renderer.comments.len() - extracted_comments;
+    if remaining_comments > 0 {
+        warnings.push(warning(
+            "COMMENTS_NOT_EXTRACTED",
+            &format!(
+                "{remaining_comments} comment(s) were not extracted because the body text has no reference to them."
             ),
         ));
     }
@@ -136,6 +144,13 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         }
         content.push_str("## Endnotes\n\n");
         content.push_str(&endnote_lines.join("\n\n"));
+    }
+    if !comment_lines.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str("## Comments\n\n");
+        content.push_str(&comment_lines.join("\n\n"));
     }
     if !content.is_empty() {
         content.push('\n');
@@ -178,6 +193,9 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             endnote_lines.len()
         ));
     }
+    if extracted_comments > 0 {
+        summary.push(format!("Comments extracted: {extracted_comments}."));
+    }
 
     Ok(Converted {
         files,
@@ -196,6 +214,9 @@ struct Renderer {
     endnotes: HashMap<String, String>,
     note_numbers: HashMap<(bool, String), usize>,
     note_order: Vec<(bool, String)>,
+    comments: HashMap<String, Comment>,
+    comment_numbers: HashMap<String, usize>,
+    comment_order: Vec<String>,
     media: MediaStore,
     blocks: Vec<String>,
     paragraphs: usize,
@@ -404,6 +425,13 @@ impl Renderer {
                     out.push_str(&format!("[^{number}]"));
                 }
             }
+            "commentReference" => {
+                if let Some(id) = element.attr("id")
+                    && let Some(number) = self.comment_marker(id)
+                {
+                    out.push_str(&format!("[^c{number}]"));
+                }
+            }
             "drawing" | "pict" | "object" => self.drawing(zip, element, out)?,
             "txbxContent" => {
                 let text = self.inline(zip, element)?;
@@ -585,6 +613,21 @@ impl Renderer {
         Some(number)
     }
 
+    /// Number a comment the first time its reference appears. A repeated
+    /// reference keeps the first number.
+    fn comment_marker(&mut self, id: &str) -> Option<usize> {
+        if !self.comments.contains_key(id) {
+            return None;
+        }
+        if let Some(number) = self.comment_numbers.get(id) {
+            return Some(*number);
+        }
+        let number = self.comment_numbers.len() + 1;
+        self.comment_numbers.insert(id.to_string(), number);
+        self.comment_order.push(id.to_string());
+        Some(number)
+    }
+
     fn heading_level(&self, style_id: Option<&str>) -> Option<usize> {
         let id = style_id?;
         let name = self
@@ -686,6 +729,80 @@ fn note_lines(renderer: &Renderer, footnote: bool) -> Vec<String> {
             continue;
         };
         lines.push(format!("[^{number}]: {text}"));
+    }
+    lines
+}
+
+struct Comment {
+    author: Option<String>,
+    text: String,
+}
+
+/// Read comment text and author by id from `word/comments.xml`.
+fn read_comments(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+) -> Result<HashMap<String, Comment>, ConvertError> {
+    let Some(xml) = ooxml::part_text(zip, "word/comments.xml").map_err(|error| invalid(&error))?
+    else {
+        return Ok(HashMap::new());
+    };
+    let root = xmltree::parse(&xml)
+        .map_err(|error| invalid(&format!("word/comments.xml is not valid XML: {error}")))?;
+    let Some(comments) = root.child("comments") else {
+        return Ok(HashMap::new());
+    };
+
+    let mut result = HashMap::new();
+    for comment in comments.children_named("comment") {
+        let Some(id) = comment.attr("id") else {
+            continue;
+        };
+        let mut paragraphs = Vec::new();
+        for paragraph in comment.children_named("p") {
+            let text = collapse_whitespace(&paragraph.text());
+            if !text.is_empty() {
+                paragraphs.push(text);
+            }
+        }
+        let text = if paragraphs.is_empty() {
+            collapse_whitespace(&comment.text())
+        } else {
+            paragraphs.join(" ")
+        };
+        if text.is_empty() {
+            continue;
+        }
+        let author = comment
+            .attr("author")
+            .map(collapse_whitespace)
+            .filter(|value| !value.is_empty());
+        result.insert(
+            id.to_string(),
+            Comment {
+                author,
+                text,
+            },
+        );
+    }
+    Ok(result)
+}
+
+/// Markdown comment lines for the comments that the body references, in the
+/// order the references appear.
+fn comment_lines(renderer: &Renderer) -> Vec<String> {
+    let mut lines = Vec::new();
+    for id in &renderer.comment_order {
+        let Some(number) = renderer.comment_numbers.get(id) else {
+            continue;
+        };
+        let Some(comment) = renderer.comments.get(id) else {
+            continue;
+        };
+        let body = match &comment.author {
+            Some(author) => format!("{author}: {}", comment.text),
+            None => comment.text.clone(),
+        };
+        lines.push(format!("[^c{number}]: {body}"));
     }
     lines
 }
@@ -851,6 +968,9 @@ mod tests {
             endnotes: HashMap::new(),
             note_numbers: HashMap::new(),
             note_order: Vec::new(),
+            comments: HashMap::new(),
+            comment_numbers: HashMap::new(),
+            comment_order: Vec::new(),
             media: MediaStore::default(),
             blocks: Vec::new(),
             paragraphs: 0,
