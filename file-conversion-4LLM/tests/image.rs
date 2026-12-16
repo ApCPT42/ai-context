@@ -266,6 +266,55 @@ fn bmp_image_is_decoded_and_metadata_is_written() {
 }
 
 #[test]
+fn gif_tiff_and_webp_fixtures_are_decoded_and_ocr_applied() {
+    if !file_conversion_4llm::ocr_engine_available(OcrLanguage::En) {
+        eprintln!("skipping OCR test: no English Windows OCR language pack is installed");
+        return;
+    }
+
+    let root = TempRoot::new("extra-formats");
+    let cases = [
+        ("ocr_sample.gif", "gif"),
+        ("ocr_sample.tiff", "tiff"),
+        ("ocr_sample.webp", "webp"),
+    ];
+    for (index, (name, format)) in cases.into_iter().enumerate() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join(name);
+        let source = root.file(name, &fs::read(&fixture).unwrap());
+        let output = root.output(&format!("output-{index}"));
+        let outcome = convert(
+            &ConvertRequest::new(
+                source.as_path(),
+                output.as_path(),
+                format!("task-image-{format}"),
+            )
+            .with_ocr_language(OcrLanguage::En),
+        )
+        .unwrap();
+
+        let metadata_text =
+            fs::read_to_string(outcome.package_dir.join("metadata/image.json")).unwrap();
+        let metadata: serde_json::Value = serde_json::from_str(&metadata_text).unwrap();
+        assert_eq!(metadata["format"], format, "{name}: {metadata_text}");
+        assert_eq!(metadata["width"], 600, "{name}: {metadata_text}");
+        assert_eq!(metadata["height"], 180, "{name}: {metadata_text}");
+        assert_eq!(
+            metadata["ocr"]["applied"], true,
+            "{name}: {metadata_text}"
+        );
+
+        let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+        assert!(content.contains("## OCR Result"), "{name}: {content}");
+        let upper = content.to_uppercase();
+        assert!(upper.contains("OCR"), "{name}: {content}");
+        assert!(upper.contains("12345"), "{name}: {content}");
+    }
+}
+
+#[test]
 fn scanned_jpeg_uses_english_ocr() {
     if !file_conversion_4llm::ocr_engine_available(OcrLanguage::En) {
         eprintln!("skipping OCR test: no English Windows OCR language pack is installed");
