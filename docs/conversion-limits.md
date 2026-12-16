@@ -34,7 +34,12 @@ setiap paket.
 - Tabel bersarang ditulis sebagai teks di dalam sel induk. Baris dipisah
   `<br>` dan sel dipisah `\|` (pipe yang di-escape). Struktur tabel bersarang
   tidak dipertahankan. Peringatan: `NESTED_TABLE_FLATTENED`.
-- Macro dan objek tertanam tidak diekstrak. Peringatan sesuai jenisnya.
+- Data chart disimpan di `charts/*.json`: tipe, judul, seri, kategori cached,
+  dan nilai cached. Gambar chart tidak dirender. Peringatan:
+  `CHART_RENDER_UNAVAILABLE`. Chart yang tidak dapat dibaca ditandai
+  `CHARTS_NOT_EXTRACTED`.
+- Macro dan objek tertanam tidak diekstrak. Peringatan: `MACROS_IGNORED` dan
+  `EMBEDDED_OBJECTS_SKIPPED`.
 - Gambar disalin ke `images/`. Teks alternatif dipakai bila ada.
 
 ## Batas PDF
@@ -263,3 +268,5 @@ setiap paket.
 - XLSX sekarang mengekstrak conditional formatting dan data validation di dalam
   `extLst` (format x14), termasuk formula `xm:f` dan rentang `xm:sqref`.
   Sebelumnya aturan ini hanya memberi peringatan.
+- Data chart DOCX sekarang diekstrak ke `charts/*.json` dan ditautkan di
+  Markdown. Sebelumnya chart hanya dihitung sebagai objek yang dilewati.

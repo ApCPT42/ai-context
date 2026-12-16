@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 
+use serde_json::json;
 use zip::ZipArchive;
 
+use super::charts::parse_chart;
 use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
 use crate::error::ConvertError;
 use crate::ooxml::{self, MediaOutcome, MediaStore};
@@ -48,7 +50,9 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         blocks: Vec::new(),
         paragraphs: 0,
         tables: 0,
-        charts: 0,
+        chart_files: Vec::new(),
+        chart_paths: Vec::new(),
+        chart_failures: 0,
         embedded: 0,
         missing_images: 0,
         merged_cells: false,
@@ -57,12 +61,27 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     renderer.container(&mut zip, body)?;
 
     let mut warnings = Vec::new();
-    if renderer.charts > 0 || renderer.embedded > 0 {
+    if !renderer.chart_paths.is_empty() {
+        warnings.push(warning(
+            "CHART_RENDER_UNAVAILABLE",
+            "Chart data was extracted, but the original chart image cannot be rendered.",
+        ));
+    }
+    if renderer.chart_failures > 0 {
+        warnings.push(warning(
+            "CHARTS_NOT_EXTRACTED",
+            &format!(
+                "{} chart(s) could not be read; their surrounding text is kept.",
+                renderer.chart_failures
+            ),
+        ));
+    }
+    if renderer.embedded > 0 {
         warnings.push(warning(
             "EMBEDDED_OBJECTS_SKIPPED",
             &format!(
-                "{} chart(s) and {} embedded object(s) were not extracted; their surrounding text is kept.",
-                renderer.charts, renderer.embedded
+                "{} embedded object(s) were not extracted; their surrounding text is kept.",
+                renderer.embedded
             ),
         ));
     }
@@ -168,23 +187,28 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         .iter()
         .map(|file| file.path.clone())
         .collect();
+    let charts_extracted = renderer.chart_paths.len();
     let mut files = vec![OutputFile {
         path: "content.md".to_string(),
         bytes: content.into_bytes(),
     }];
     files.extend(renderer.media.files);
+    files.extend(renderer.chart_files);
 
     let mut artifacts = vec![artifact("content", "content.md")];
     for path in &images {
         artifacts.push(artifact("image", path));
+    }
+    for path in &renderer.chart_paths {
+        artifacts.push(artifact("chart", path));
     }
 
     let mut summary = vec![format!(
         "Document: {} paragraphs, {} tables, {} images.",
         renderer.paragraphs, renderer.tables, images.len()
     )];
-    if renderer.charts > 0 {
-        summary.push(format!("Charts not extracted: {}.", renderer.charts));
+    if charts_extracted > 0 {
+        summary.push(format!("Charts extracted: {charts_extracted}."));
     }
     if extracted_notes > 0 {
         summary.push(format!(
@@ -221,7 +245,9 @@ struct Renderer {
     blocks: Vec<String>,
     paragraphs: usize,
     tables: usize,
-    charts: usize,
+    chart_files: Vec<OutputFile>,
+    chart_paths: Vec<String>,
+    chart_failures: usize,
     embedded: usize,
     missing_images: usize,
     merged_cells: bool,
@@ -565,11 +591,17 @@ impl Renderer {
         let mut alt = String::new();
         let mut embed: Option<String> = None;
         let mut link: Option<String> = None;
+        let mut chart_id: Option<String> = None;
         let mut has_chart = false;
         let mut has_embedded = false;
 
         drawing.walk(&mut |element| match element.name.as_str() {
-            "chart" => has_chart = true,
+            "chart" => {
+                has_chart = true;
+                if chart_id.is_none() {
+                    chart_id = element.attr("id").map(str::to_string);
+                }
+            }
             "oleObject" | "objectEmbed" => has_embedded = true,
             "blip" => {
                 if embed.is_none() {
@@ -588,7 +620,49 @@ impl Renderer {
         });
 
         if has_chart {
-            self.charts += 1;
+            let mut extracted = false;
+            if let Some(id) = chart_id.as_deref()
+                && let Some(rel) = self.rels.get(id)
+                && let Some(chart_part) =
+                    ooxml::resolve_target("word/document.xml", &rel.target)
+                && let Some(xml) = ooxml::part_text(zip, &chart_part)
+                    .map_err(|error| invalid(&error))?
+                && let Ok(info) = parse_chart(&xml)
+            {
+                let path = format!("charts/chart_{}.json", self.chart_paths.len() + 1);
+                let label = info
+                    .title
+                    .clone()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or_else(|| {
+                        if info.chart_type.is_empty() {
+                            "chart".to_string()
+                        } else {
+                            info.chart_type.clone()
+                        }
+                    });
+                let body = json!({
+                    "schema_version": 1,
+                    "type": info.chart_type,
+                    "title": info.title,
+                    "series": info.series,
+                    "render": "unavailable",
+                });
+                let mut bytes = serde_json::to_vec_pretty(&body).map_err(|error| {
+                    invalid(&format!("could not build chart JSON: {error}"))
+                })?;
+                bytes.push(b'\n');
+                out.push_str(&format!("Chart: {label} ([data]({path}))"));
+                self.chart_files.push(OutputFile {
+                    path: path.clone(),
+                    bytes,
+                });
+                self.chart_paths.push(path);
+                extracted = true;
+            }
+            if !extracted {
+                self.chart_failures += 1;
+            }
         }
         if has_embedded {
             self.embedded += 1;
@@ -1028,7 +1102,9 @@ mod tests {
             blocks: Vec::new(),
             paragraphs: 0,
             tables: 0,
-            charts: 0,
+            chart_files: Vec::new(),
+            chart_paths: Vec::new(),
+            chart_failures: 0,
             embedded: 0,
             missing_images: 0,
             merged_cells: false,

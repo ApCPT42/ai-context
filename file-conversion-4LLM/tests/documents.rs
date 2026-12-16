@@ -251,6 +251,45 @@ fn docx_with_adjacent_bold_and_italic_runs() -> Vec<u8> {
     package_bytes(&[("word/document.xml", document.as_bytes())])
 }
 
+fn docx_with_chart() -> Vec<u8> {
+    docx_chart_fixture(true)
+}
+
+fn docx_with_missing_chart() -> Vec<u8> {
+    docx_chart_fixture(false)
+}
+
+fn docx_chart_fixture(include_chart_part: bool) -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">
+<w:body>
+  <w:p><w:r><w:t>Laporan penjualan</w:t></w:r></w:p>
+  <w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Grafik"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/chart"><c:chart r:id="rId5"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+</w:body>
+</w:document>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart" Target="charts/chart1.xml"/>
+</Relationships>"#;
+    let chart = r#"<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<c:chart>
+  <c:title><c:tx><c:rich><a:p><a:r><a:t>Penjualan</a:t></a:r></a:p></c:rich></c:tx></c:title>
+  <c:plotArea><c:barChart><c:ser>
+    <c:tx><c:strRef><c:strCache><c:pt idx="0"><c:v>Nilai</c:v></c:pt></c:strCache></c:strRef></c:tx>
+    <c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>Q1</c:v></c:pt><c:pt idx="1"><c:v>Q2</c:v></c:pt></c:strCache></c:strRef></c:cat>
+    <c:val><c:numRef><c:numCache><c:formatCode>General</c:formatCode><c:pt idx="0"><c:v>10</c:v></c:pt><c:pt idx="1"><c:v>20</c:v></c:pt></c:numCache></c:numRef></c:val>
+  </c:ser></c:barChart></c:plotArea>
+</c:chart>
+</c:chartSpace>"#;
+
+    let mut parts: Vec<(&str, &[u8])> = vec![
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+    ];
+    if include_chart_part {
+        parts.push(("word/charts/chart1.xml", chart.as_bytes()));
+    }
+    package_bytes(&parts)
+}
+
 fn pptx_with_chart() -> Vec<u8> {
     let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
@@ -726,6 +765,90 @@ fn docx_emphasis_markers_do_not_touch() {
 
     let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
     assert!(content.contains("**Tebal** *dan miring*"), "{content}");
+}
+
+#[test]
+fn docx_chart_data_is_extracted() {
+    let root = TempRoot::new("docx-chart");
+    let output = root.output();
+    let source = root.file("grafik.docx", &docx_with_chart());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-chart",
+    ))
+    .unwrap();
+
+    let chart = fs::read_to_string(outcome.package_dir.join("charts/chart_1.json")).unwrap();
+    assert!(chart.contains("\"title\": \"Penjualan\""), "{chart}");
+    assert!(chart.contains("\"Q1\""), "{chart}");
+    assert!(chart.contains("\"Q2\""), "{chart}");
+    assert!(chart.contains("\"20\""), "{chart}");
+    assert!(!chart.contains("General"), "{chart}");
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Laporan penjualan"), "{content}");
+    assert!(
+        content.contains("Chart: Penjualan ([data](charts/chart_1.json))"),
+        "{content}"
+    );
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(manifest
+        .artifacts
+        .iter()
+        .any(|item| item.kind == "chart" && item.path == "charts/chart_1.json"));
+    assert!(manifest
+        .warnings
+        .iter()
+        .any(|warning| warning.code == "CHART_RENDER_UNAVAILABLE"));
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "EMBEDDED_OBJECTS_SKIPPED"
+                || warning.code == "CHARTS_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn docx_unreadable_chart_is_reported() {
+    let root = TempRoot::new("docx-chart-missing");
+    let output = root.output();
+    let source = root.file("grafik-rusak.docx", &docx_with_missing_chart());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-chart-missing",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(!content.contains("Chart:"), "{content}");
+    assert!(!outcome.package_dir.join("charts/chart_1.json").exists());
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "CHARTS_NOT_EXTRACTED"
+                && warning.message.contains("1 chart(s)")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "EMBEDDED_OBJECTS_SKIPPED"),
+        "{:?}",
+        manifest.warnings
+    );
 }
 
 #[test]
