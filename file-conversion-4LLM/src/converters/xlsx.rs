@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Cursor, Read};
 
 use quick_xml::Reader;
@@ -116,7 +116,25 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
     let mut validation_json: Vec<Value> = Vec::new();
     let mut pivot_json: Vec<Value> = Vec::new();
     let mut extracted_comment_parts: BTreeSet<String> = BTreeSet::new();
+    let mut extracted_threaded_parts: BTreeSet<String> = BTreeSet::new();
     let mut missing_comment_parts = 0usize;
+    let mut persons: HashMap<String, String> = HashMap::new();
+    let mut person_parts: Vec<String> = workbook_rels
+        .values()
+        .filter(|rel| {
+            let target = resolve_part("xl", &rel.target);
+            rel.kind.ends_with("/person") || target.starts_with("xl/persons/")
+        })
+        .map(|rel| resolve_part("xl", &rel.target))
+        .collect();
+    person_parts.sort();
+    person_parts.dedup();
+    for person_part in person_parts {
+        match part_text(&mut zip, &person_part)? {
+            Some(xml) => persons.extend(parse_persons(&xml)?),
+            None => missing_comment_parts += 1,
+        }
+    }
     let mut extracted_pivot_parts: BTreeSet<String> = BTreeSet::new();
     let mut missing_pivot_parts = 0usize;
     let mut pivot_cache_meta: HashMap<String, Value> = HashMap::new();
@@ -164,23 +182,48 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         };
 
         let mut sheet_comments: Vec<Value> = Vec::new();
-        for rel in sheet_rels.values() {
-            let legacy = rel.kind.ends_with("/comments");
-            let modern = rel.kind.ends_with("/threadedComments");
-            if !legacy && !modern {
-                continue;
+        let mut threaded_parts: Vec<(String, String)> = Vec::new();
+        let mut legacy_parts: Vec<(String, String)> = Vec::new();
+        for (rel_id, rel) in &sheet_rels {
+            let target = resolve_part(parent_dir(&part), &rel.target);
+            let threaded = rel.kind.ends_with("/threadedComment")
+                || rel.kind.ends_with("/threadedComments")
+                || target.starts_with("xl/threadedComments/");
+            if threaded {
+                threaded_parts.push((rel_id.clone(), target));
+            } else if rel.kind.ends_with("/comments") {
+                legacy_parts.push((rel_id.clone(), target));
             }
-            let comment_part = resolve_part(parent_dir(&part), &rel.target);
-            if modern || comment_part.starts_with("xl/threadedComments/") {
-                // Threaded comments have a different schema; they are reported
-                // in the remaining-comment warning below.
-                continue;
+        }
+        threaded_parts.sort();
+        legacy_parts.sort();
+        let mut threaded_cells: BTreeSet<String> = BTreeSet::new();
+        for (_, comment_part) in threaded_parts {
+            match part_text(&mut zip, &comment_part)? {
+                Some(xml) => {
+                    extracted_threaded_parts.insert(comment_part.clone());
+                    for comment in parse_threaded_comments(&xml, &persons)? {
+                        if !comment.cell.is_empty() {
+                            threaded_cells.insert(comment.cell.to_ascii_uppercase());
+                        }
+                        let entry = comment.to_json(&sheet.name);
+                        sheet_comments.push(entry.clone());
+                        comments_json.push(entry);
+                    }
+                }
+                None => missing_comment_parts += 1,
             }
+        }
+        for (_, comment_part) in legacy_parts {
             match part_text(&mut zip, &comment_part)? {
                 Some(xml) => {
                     extracted_comment_parts.insert(comment_part.clone());
                     for comment in parse_comments(&xml)? {
+                        if is_threaded_fallback(&comment, &threaded_cells) {
+                            continue;
+                        }
                         let entry = json!({
+                            "kind": "legacy",
                             "sheet": sheet.name,
                             "cell": comment.cell,
                             "author": comment.author,
@@ -473,8 +516,7 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         }));
     }
 
-    // Comment parts that no worksheet points to, plus modern threaded comments,
-    // cannot be extracted in this stage.
+    // Comment parts that no worksheet points to cannot be extracted.
     let orphan_comment_parts = names
         .iter()
         .filter(|name| {
@@ -483,11 +525,16 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
                 && !extracted_comment_parts.contains(*name)
         })
         .count();
-    let threaded_comment_parts = names
+    let orphan_threaded_parts = names
         .iter()
-        .filter(|name| name.starts_with("xl/threadedComments/"))
+        .filter(|name| {
+            name.starts_with("xl/threadedComments/")
+                && name.ends_with(".xml")
+                && !name.contains("/_rels/")
+                && !extracted_threaded_parts.contains(*name)
+        })
         .count();
-    findings.comments = orphan_comment_parts + threaded_comment_parts + missing_comment_parts;
+    findings.comments = orphan_comment_parts + orphan_threaded_parts + missing_comment_parts;
     let orphan_pivot_parts = names
         .iter()
         .filter(|name| {
@@ -1577,6 +1624,234 @@ fn parse_comments(xml: &str) -> Result<Vec<SheetComment>, ConvertError> {
             cell: cell.to_string(),
             author,
             text,
+        });
+    }
+    Ok(result)
+}
+
+fn is_threaded_fallback(comment: &SheetComment, threaded_cells: &BTreeSet<String>) -> bool {
+    if !threaded_cells.contains(&comment.cell.to_ascii_uppercase()) {
+        return false;
+    }
+    comment.author.trim().starts_with("tc={")
+        || comment.text.starts_with("[Threaded comment]")
+}
+
+#[derive(Clone)]
+struct ThreadedMention {
+    person_id: String,
+    person: String,
+    start_index: u32,
+    length: u32,
+}
+
+struct ThreadedComment {
+    id: String,
+    thread_id: String,
+    parent_id: Option<String>,
+    cell: String,
+    author: String,
+    created_at: Option<String>,
+    resolved: bool,
+    text: String,
+    mentions: Vec<ThreadedMention>,
+}
+
+impl ThreadedComment {
+    fn to_json(&self, sheet: &str) -> Value {
+        let mentions: Vec<Value> = self
+            .mentions
+            .iter()
+            .map(|mention| {
+                json!({
+                    "person_id": mention.person_id.as_str(),
+                    "person": mention.person.as_str(),
+                    "start_index": mention.start_index,
+                    "length": mention.length,
+                })
+            })
+            .collect();
+        json!({
+            "kind": "threaded",
+            "sheet": sheet,
+            "cell": self.cell.as_str(),
+            "author": self.author.as_str(),
+            "text": self.text.as_str(),
+            "id": self.id.as_str(),
+            "thread_id": self.thread_id.as_str(),
+            "parent_id": self.parent_id.as_deref(),
+            "created_at": self.created_at.as_deref(),
+            "resolved": self.resolved,
+            "mentions": mentions,
+        })
+    }
+}
+
+struct RawThreadedComment {
+    id: String,
+    parent_id: Option<String>,
+    cell: Option<String>,
+    author: String,
+    created_at: Option<String>,
+    done: bool,
+    text: String,
+    mentions: Vec<ThreadedMention>,
+}
+
+fn parse_persons(xml: &str) -> Result<HashMap<String, String>, ConvertError> {
+    let root = xmltree::parse(xml)
+        .map_err(|error| invalid_xlsx(&format!("persons XML is not valid: {error}")))?;
+    let mut persons = HashMap::new();
+    let Some(list) = root.child("personList") else {
+        return Ok(persons);
+    };
+    for person in list.children_named("person") {
+        let Some(id) = person.attr("id") else {
+            continue;
+        };
+        let name = person
+            .attr("displayName")
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or_default();
+        if name.is_empty() {
+            continue;
+        }
+        persons.insert(guid_key(id), name.to_string());
+    }
+    Ok(persons)
+}
+
+fn person_name(persons: &HashMap<String, String>, id: &str) -> String {
+    persons.get(&guid_key(id)).cloned().unwrap_or_default()
+}
+
+fn guid_key(value: &str) -> String {
+    value
+        .trim()
+        .trim_matches(|character: char| character == '{' || character == '}')
+        .to_ascii_lowercase()
+}
+
+/// Read modern threaded comments and resolve authors, replies, and mentions.
+fn parse_threaded_comments(
+    xml: &str,
+    persons: &HashMap<String, String>,
+) -> Result<Vec<ThreadedComment>, ConvertError> {
+    let root = xmltree::parse(xml).map_err(|error| {
+        invalid_xlsx(&format!("threaded comment XML is not valid: {error}"))
+    })?;
+    let Some(container) = root.child("ThreadedComments") else {
+        return Ok(Vec::new());
+    };
+    let mut raw = Vec::new();
+    for comment in container.children_named("threadedComment") {
+        let id = comment.attr("id").unwrap_or_default().trim().to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let parent_id = comment
+            .attr("parentId")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let cell = comment
+            .attr("ref")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let author = person_name(persons, comment.attr("personId").unwrap_or_default());
+        let created_at = comment
+            .attr("dT")
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        let done = comment
+            .attr("done")
+            .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        let text = comment
+            .child("text")
+            .map(|text| text.text().trim().to_string())
+            .unwrap_or_default();
+        let mut mentions = Vec::new();
+        if let Some(list) = comment.child("mentions") {
+            for mention in list.children_named("mention") {
+                let Some(person_id) = mention
+                    .attr("mentionpersonId")
+                    .filter(|value| !value.is_empty())
+                else {
+                    continue;
+                };
+                let Some(start_index) = mention
+                    .attr("startIndex")
+                    .and_then(|value| value.parse::<u32>().ok())
+                else {
+                    continue;
+                };
+                let Some(length) = mention
+                    .attr("length")
+                    .and_then(|value| value.parse::<u32>().ok())
+                else {
+                    continue;
+                };
+                mentions.push(ThreadedMention {
+                    person_id: person_id.to_string(),
+                    person: person_name(persons, person_id),
+                    start_index,
+                    length,
+                });
+            }
+        }
+        raw.push(RawThreadedComment {
+            id,
+            parent_id,
+            cell,
+            author,
+            created_at,
+            done,
+            text,
+            mentions,
+        });
+    }
+
+    let mut by_id: HashMap<String, usize> = HashMap::new();
+    for (index, entry) in raw.iter().enumerate() {
+        by_id.entry(guid_key(&entry.id)).or_insert(index);
+    }
+    let mut result = Vec::with_capacity(raw.len());
+    for (index, entry) in raw.iter().enumerate() {
+        if entry.text.is_empty() {
+            continue;
+        }
+        let mut chain = vec![index];
+        let mut seen = HashSet::from([index]);
+        let mut current = index;
+        while let Some(parent_id) = raw[current].parent_id.as_deref() {
+            let Some(&parent_index) = by_id.get(&guid_key(parent_id)) else {
+                break;
+            };
+            if !seen.insert(parent_index) {
+                break;
+            }
+            chain.push(parent_index);
+            current = parent_index;
+        }
+        let root_index = *chain.last().unwrap_or(&index);
+        let cell = chain
+            .iter()
+            .find_map(|&node| raw[node].cell.clone())
+            .unwrap_or_default();
+        result.push(ThreadedComment {
+            id: entry.id.clone(),
+            thread_id: raw[root_index].id.clone(),
+            parent_id: entry.parent_id.clone(),
+            cell,
+            author: entry.author.clone(),
+            created_at: entry.created_at.clone(),
+            resolved: raw[root_index].done,
+            text: entry.text.clone(),
+            mentions: entry.mentions.clone(),
         });
     }
     Ok(result)

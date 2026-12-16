@@ -684,6 +684,172 @@ fn xlsx_extracts_legacy_cell_comments() {
     );
 }
 
+const THREADED_COMMENTS_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.microsoft.com/office/2017/10/relationships/threadedComment" Target="../threadedComments/threadedComment1.xml"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments1.xml"/>
+</Relationships>"#;
+
+const PERSONS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<personList xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments">
+<person displayName="Ana" id="{11111111-1111-1111-1111-111111111111}" userId="ana@example.com"/>
+<person displayName="Budi" id="{22222222-2222-2222-2222-222222222222}"/>
+</personList>"#;
+
+const THREADED_COMMENTS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ThreadedComments xmlns="http://schemas.microsoft.com/office/spreadsheetml/2018/threadedcomments">
+<threadedComment ref="A2" dT="2026-12-16T08:00:00Z" personId="{11111111-1111-1111-1111-111111111111}" id="{aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa}" done="1">
+<text>Cek harga @Budi</text>
+<mentions><mention mentionpersonId="{22222222-2222-2222-2222-222222222222}" mentionId="{cccccccc-cccc-cccc-cccc-cccccccccccc}" startIndex="10" length="5"/></mentions>
+</threadedComment>
+<threadedComment dT="2026-12-16T09:30:00Z" personId="{22222222-2222-2222-2222-222222222222}" id="{bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb}" parentId="{aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa}">
+<text>Sudah dicek</text>
+</threadedComment>
+</ThreadedComments>"#;
+
+const THREADED_FALLBACK_COMMENTS_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<comments xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<authors><author>tc={aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa}</author><author>Ana</author></authors>
+<commentList>
+<comment ref="A2" authorId="0"><text><r><t>[Threaded comment]
+
+Your version of Excel allows you to read this threaded comment; however, any changes you make to it will be lost.</t></r></text></comment>
+<comment ref="B2" authorId="1"><text><r><t>Catatan lama</t></r></text></comment>
+</commentList>
+</comments>"#;
+
+#[test]
+fn xlsx_extracts_threaded_comments_without_legacy_fallback_duplicates() {
+    let root = TempRoot::new("threaded-comments");
+    let output = root.output();
+    let workbook = workbook_xml(r#"<sheet name="Harga" sheetId="1" r:id="rId1"/>"#);
+    let rels = workbook_rels(1).replace(
+        "</Relationships>",
+        "<Relationship Id=\"rId92\" Type=\"http://schemas.microsoft.com/office/2017/10/relationships/person\" Target=\"persons/person.xml\"/>\n</Relationships>",
+    );
+    let bytes = xlsx(&[
+        ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", COMMENTS_SHEET.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", THREADED_COMMENTS_RELS.as_bytes()),
+        ("xl/threadedComments/threadedComment1.xml", THREADED_COMMENTS_XML.as_bytes()),
+        ("xl/comments1.xml", THREADED_FALLBACK_COMMENTS_XML.as_bytes()),
+        ("xl/persons/person.xml", PERSONS_XML.as_bytes()),
+    ]);
+    let source = root.file("komentar-thread.xlsx", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xlsx-threaded-comments",
+    ))
+    .unwrap();
+
+    let comments_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/comments.json")).unwrap();
+    let comments: serde_json::Value = serde_json::from_str(&comments_text).unwrap();
+    let entries = comments["comments"].as_array().unwrap();
+    assert_eq!(entries.len(), 3);
+
+    let thread_root = entries
+        .iter()
+        .find(|entry| entry["id"] == "{aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa}")
+        .unwrap();
+    assert_eq!(thread_root["kind"], "threaded");
+    assert_eq!(thread_root["sheet"], "Harga");
+    assert_eq!(thread_root["cell"], "A2");
+    assert_eq!(thread_root["author"], "Ana");
+    assert_eq!(thread_root["text"], "Cek harga @Budi");
+    assert_eq!(thread_root["thread_id"], "{aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa}");
+    assert!(thread_root["parent_id"].is_null());
+    assert_eq!(thread_root["created_at"], "2026-12-16T08:00:00Z");
+    assert_eq!(thread_root["resolved"], true);
+    assert_eq!(thread_root["mentions"][0]["person"], "Budi");
+    assert_eq!(
+        thread_root["mentions"][0]["person_id"],
+        "{22222222-2222-2222-2222-222222222222}"
+    );
+    assert_eq!(thread_root["mentions"][0]["start_index"], 10);
+    assert_eq!(thread_root["mentions"][0]["length"], 5);
+
+    let reply = entries
+        .iter()
+        .find(|entry| entry["id"] == "{bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb}")
+        .unwrap();
+    assert_eq!(reply["kind"], "threaded");
+    assert_eq!(reply["cell"], "A2");
+    assert_eq!(reply["author"], "Budi");
+    assert_eq!(reply["parent_id"], "{aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa}");
+    assert_eq!(reply["thread_id"], "{aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa}");
+    assert_eq!(reply["created_at"], "2026-12-16T09:30:00Z");
+    assert_eq!(reply["resolved"], true);
+    assert!(reply["mentions"].as_array().unwrap().is_empty());
+
+    let legacy = entries
+        .iter()
+        .find(|entry| entry["kind"] == "legacy")
+        .unwrap();
+    assert_eq!(legacy["cell"], "B2");
+    assert_eq!(legacy["author"], "Ana");
+    assert_eq!(legacy["text"], "Catatan lama");
+    assert!(
+        entries
+            .iter()
+            .all(|entry| !entry["text"].as_str().unwrap_or_default().contains("Your version of Excel"))
+    );
+
+    let workbook_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/workbook.json")).unwrap();
+    let workbook: serde_json::Value = serde_json::from_str(&workbook_text).unwrap();
+    assert_eq!(workbook["comment_count"], 3);
+    assert_eq!(workbook["sheets"][0]["comments"].as_array().unwrap().len(), 3);
+    assert_eq!(outcome.manifest.status, Status::Success);
+    assert!(
+        outcome
+            .manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "COMMENTS_NOT_EXTRACTED")
+    );
+}
+
+#[test]
+fn xlsx_warns_for_unreferenced_threaded_comment_part() {
+    let root = TempRoot::new("orphan-threaded-comments");
+    let output = root.output();
+    let workbook = workbook_xml(r#"<sheet name="Harga" sheetId="1" r:id="rId1"/>"#);
+    let rels = workbook_rels(1);
+    let bytes = xlsx(&[
+        ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", COMMENTS_SHEET.as_bytes()),
+        (
+            "xl/threadedComments/threadedComment1.xml",
+            THREADED_COMMENTS_XML.as_bytes(),
+        ),
+    ]);
+    let source = root.file("komentar-yatim.xlsx", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xlsx-orphan-threaded",
+    ))
+    .unwrap();
+
+    assert!(
+        outcome
+            .manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "COMMENTS_NOT_EXTRACTED"),
+        "{:?}",
+        outcome.manifest.warnings
+    );
+}
+
 const PIVOT_DATA_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <sheetData>

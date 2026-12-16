@@ -60,9 +60,16 @@ setiap paket.
   (misalnya hasil library) menampilkan `0`. Shared formula diisi dari sel
   induknya dengan referensi relatif yang digeser. Jika sel induk tidak ada,
   peringatan `SHARED_FORMULA_NOT_EXPANDED` muncul.
-- Komentar sel lama diekstrak ke `metadata/comments.json` dan
-  `metadata/workbook.json` (`sheet`, `cell`, `author`, `text`). Komentar model
-  threaded/baru belum didukung dan diberi peringatan `COMMENTS_NOT_EXTRACTED`.
+- Komentar sel legacy dan threaded diekstrak ke `metadata/comments.json` dan
+  `metadata/workbook.json` per sheet. Entri legacy memakai `kind: "legacy"`
+  dengan `sheet`, `cell`, `author`, `text`. Entri threaded memakai
+  `kind: "threaded"`, `id`, `thread_id`, `parent_id`, `created_at`, `resolved`,
+  dan `mentions` (`person_id`, `person`, `start_index`, `length`). Balasan
+  mewarisi sel dari komentar induknya. Nama penulis diambil dari part persons
+  workbook; nama yang tidak diketahui ditulis kosong. Fallback komentar legacy
+  yang ditulis Excel untuk thread modern dilewati bila thread-nya berhasil
+  diekstrak. Part threaded yang hilang atau tidak terhubung ke sheet tetap
+  memberi peringatan `COMMENTS_NOT_EXTRACTED`.
 - Conditional formatting diekstrak ke `metadata/conditional_formatting.json` dan
   `metadata/workbook.json` per sheet. Isinya jenis aturan, rentang, operator,
   formula, `cfvo`, warna, prioritas, dan gaya `dxfs` (huruf, isi sel, format
@@ -203,6 +210,10 @@ setiap paket.
 - XLSX sekarang mengekstrak definisi pivot table dan metadata cache-nya ke
   `metadata/pivot_tables.json` dan `metadata/workbook.json` per sheet.
   Sebelumnya hanya ada peringatan.
+- XLSX sekarang mengekstrak komentar threaded modern beserta balasan, status
+  selesai, waktu, mention, dan nama penulis. Fallback komentar legacy untuk
+  thread yang sama dilewati agar tidak dobel. Sebelumnya komentar threaded
+  dilewati dan hanya ada peringatan.
 - RTF sekarang mengekstrak catatan kaki/akhir ke `## Footnotes`/`## Endnotes`
   dan mempertahankan nomor serta label daftar. Sebelumnya catatan hilang dan
   daftar menjadi paragraf biasa.
