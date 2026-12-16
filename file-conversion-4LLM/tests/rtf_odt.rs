@@ -195,10 +195,18 @@ fn converts_odt_headings_lists_tables_and_images() {
 }
 
 #[test]
-fn rtf_list_numbering_is_reported() {
+fn rtf_extracts_list_numbering_and_labels() {
     let root = TempRoot::new("rtf-list");
     let output = root.output();
-    let source = root.file("daftar.rtf", br"{\rtf1\ansi\pard\ls1\ilvl0 Butir satu\par}");
+    let rtf = br#"{\rtf1\ansi
+{\*\listtable{\list\listtemplateid1{\listlevel\levelnfc23\levelstartat1{\leveltext\'01\'b7;}{\levelnumbers;}}{\listlevel\levelnfc0\levelstartat3{\leveltext\'02\'01.;}{\levelnumbers\'01;}}\listid1}{\list\listtemplateid2{\listlevel\levelnfc0\levelstartat3{\leveltext\'02\'00.;}{\levelnumbers\'01;}}\listid2}}
+{\*\listoverridetable{\listoverride\listid1\listoverridecount0\ls1}{\listoverride\listid2\listoverridecount0\ls2}}
+\pard\ls1\ilvl0{\listtext \'B7\tab}Butir satu\par
+\pard\ls1\ilvl1{\listtext 3.\tab}Sub butir\par
+\pard\ls2\ilvl0 Tanpa label\par
+\pard\ls2\ilvl0 Tanpa label dua\par
+}"#;
+    let source = root.file("daftar.rtf", rtf);
 
     let outcome = convert(&ConvertRequest::new(
         source.as_path(),
@@ -208,15 +216,49 @@ fn rtf_list_numbering_is_reported() {
     .unwrap();
 
     let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
-    assert_eq!(content, "Butir satu\n");
+    assert_eq!(
+        content,
+        "- Butir satu\n\n  3. Sub butir\n\n3. Tanpa label\n\n4. Tanpa label dua\n"
+    );
     let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success);
     assert!(
         manifest
             .warnings
             .iter()
-            .any(|warning| warning.code == "LIST_NUMBERING_NOT_EXTRACTED"),
-        "{:?}",
-        manifest.warnings
+            .all(|warning| warning.code != "LIST_NUMBERING_NOT_EXTRACTED")
+    );
+}
+
+#[test]
+fn rtf_extracts_footnotes_and_endnotes() {
+    let root = TempRoot::new("rtf-notes");
+    let output = root.output();
+    let rtf = br#"{\rtf1\ansi
+Halo{\super\chftn}{\footnote\pard\plain{\up6\chftn} Catatan kaki pertama.} dunia.\par
+Penutup{\chftn}{\*\footnote\ftnalt\pard\plain Catatan akhir.}.\par
+}"#;
+    let source = root.file("catatan.rtf", rtf);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-rtf-notes",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        content,
+        "Halo[^1] dunia.\n\nPenutup[^e1].\n\n## Footnotes\n\n[^1]: Catatan kaki pertama.\n\n## Endnotes\n\n[^e1]: Catatan akhir.\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "NOTES_NOT_EXTRACTED")
     );
 }
 

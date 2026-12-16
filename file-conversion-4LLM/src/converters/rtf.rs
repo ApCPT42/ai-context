@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::converters::{Converted, OutputFile, artifact, warning};
 use crate::error::ConvertError;
@@ -9,10 +9,10 @@ const MAX_RTF_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Convert one RTF document into Markdown paragraphs.
 ///
 /// The reader keeps text, paragraph breaks, tabs, headings (`\outlinelevel`),
-/// Unicode escapes, and embedded PNG/JPEG pictures. Font tables, styles,
-/// objects, headers, footers, comments, and list numbering are not extracted;
-/// unsupported images, tables, objects, notes, and lost list numbering produce
-/// an explicit warning.
+/// footnotes/endnotes, list markers, Unicode escapes, and embedded PNG/JPEG
+/// pictures. Font tables, styles, objects, headers, footers, and annotations
+/// are not extracted; unsupported images, tables, objects, annotations, and
+/// legacy lists produce an explicit warning.
 pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     let parsed = Parser::new(bytes).run()?;
 
@@ -32,10 +32,13 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             "The RTF has tables. Cell text is kept with ` | ` separators, but row structure and header rows are not marked.",
         ));
     }
-    if parsed.lists {
+    if parsed.legacy_lists > 0 {
         warnings.push(warning(
             "LIST_NUMBERING_NOT_EXTRACTED",
-            "List numbering was not kept; list items were written as plain paragraphs.",
+            &format!(
+                "{} legacy list group(s) could not be fully extracted; fallback list markers were used.",
+                parsed.legacy_lists
+            ),
         ));
     }
     if parsed.objects > 0 {
@@ -47,12 +50,12 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             ),
         ));
     }
-    if parsed.notes > 0 {
+    if parsed.annotations > 0 {
         warnings.push(warning(
             "NOTES_NOT_EXTRACTED",
             &format!(
-                "{} footnote, comment, or annotation group(s) were not extracted.",
-                parsed.notes
+                "{} comment or annotation group(s) were not extracted.",
+                parsed.annotations
             ),
         ));
     }
@@ -67,11 +70,34 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         ));
     }
 
-    let content = if parsed.blocks.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", parsed.blocks.join("\n\n"))
-    };
+    let mut content = parsed.blocks.join("\n\n");
+    if !parsed.footnotes.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str("## Footnotes\n\n");
+        for (index, note) in parsed.footnotes.iter().enumerate() {
+            if index > 0 {
+                content.push_str("\n\n");
+            }
+            content.push_str(&format!("[^{}]: {note}", index + 1));
+        }
+    }
+    if !parsed.endnotes.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str("## Endnotes\n\n");
+        for (index, note) in parsed.endnotes.iter().enumerate() {
+            if index > 0 {
+                content.push_str("\n\n");
+            }
+            content.push_str(&format!("[^e{}]: {note}", index + 1));
+        }
+    }
+    if !content.is_empty() {
+        content.push('\n');
+    }
     if content.trim().is_empty() {
         warnings.push(warning(
             "NO_TEXT",
@@ -79,12 +105,20 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         ));
     }
 
-    let summary = vec![format!(
-        "RTF: {} paragraph(s), {} heading(s), {} image(s).",
+    let mut summary = vec![format!(
+        "RTF: {} paragraph(s), {} heading(s), {} list item(s), {} image(s).",
         parsed.paragraphs,
         parsed.headings,
+        parsed.list_items,
         parsed.image_paths.len()
     )];
+    if !parsed.footnotes.is_empty() || !parsed.endnotes.is_empty() {
+        summary.push(format!(
+            "Footnotes extracted: {}, endnotes extracted: {}.",
+            parsed.footnotes.len(),
+            parsed.endnotes.len()
+        ));
+    }
 
     let mut files = vec![OutputFile {
         path: "content.md".to_string(),
@@ -113,8 +147,11 @@ struct Parsed {
     image_paths: Vec<String>,
     tables: usize,
     objects: usize,
-    notes: usize,
-    lists: bool,
+    annotations: usize,
+    legacy_lists: usize,
+    list_items: usize,
+    footnotes: Vec<String>,
+    endnotes: Vec<String>,
     codepage: Option<u32>,
 }
 
@@ -138,6 +175,37 @@ struct Group {
     uc: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureKind {
+    Footnote,
+    Endnote,
+    ListText,
+}
+
+struct Capture {
+    depth: usize,
+    kind: CaptureKind,
+    text: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListDefMode {
+    Table,
+    Overrides,
+}
+
+#[derive(Clone, Copy)]
+struct ListLevelInfo {
+    nfc: i32,
+    start: i32,
+}
+
+impl Default for ListLevelInfo {
+    fn default() -> Self {
+        Self { nfc: 0, start: 1 }
+    }
+}
+
 struct Parser<'a> {
     input: &'a [u8],
     index: usize,
@@ -157,8 +225,24 @@ struct Parser<'a> {
     pict: Option<PictState>,
     tables: usize,
     objects: usize,
-    notes: usize,
-    lists: bool,
+    annotations: usize,
+    legacy_lists: usize,
+    list_items: usize,
+    footnotes: Vec<String>,
+    endnotes: Vec<String>,
+    capture: Option<Capture>,
+    list_def_mode: Option<ListDefMode>,
+    list_def_depth: usize,
+    current_list_levels: HashMap<u32, ListLevelInfo>,
+    current_list_level: Option<u32>,
+    current_list_id: Option<i32>,
+    current_override_list_id: Option<i32>,
+    list_defs: HashMap<i32, HashMap<u32, ListLevelInfo>>,
+    list_overrides: HashMap<i32, i32>,
+    current_ls: Option<i32>,
+    list_level: usize,
+    pending_list_label: String,
+    list_counters: HashMap<(i32, usize), i32>,
     codepage: Option<u32>,
 }
 
@@ -183,8 +267,24 @@ impl<'a> Parser<'a> {
             pict: None,
             tables: 0,
             objects: 0,
-            notes: 0,
-            lists: false,
+            annotations: 0,
+            legacy_lists: 0,
+            list_items: 0,
+            footnotes: Vec::new(),
+            endnotes: Vec::new(),
+            capture: None,
+            list_def_mode: None,
+            list_def_depth: 0,
+            current_list_levels: HashMap::new(),
+            current_list_level: None,
+            current_list_id: None,
+            current_override_list_id: None,
+            list_defs: HashMap::new(),
+            list_overrides: HashMap::new(),
+            current_ls: None,
+            list_level: 0,
+            pending_list_label: String::new(),
+            list_counters: HashMap::new(),
             codepage: None,
         }
     }
@@ -212,6 +312,18 @@ impl<'a> Parser<'a> {
                     {
                         let pict = self.pict.take().expect("pict state exists");
                         self.finish_pict(pict);
+                    }
+                    let closing_capture = self
+                        .capture
+                        .as_ref()
+                        .is_some_and(|capture| capture.depth == self.stack.len());
+                    if closing_capture
+                        && let Some(capture) = self.capture.take()
+                    {
+                        self.finish_capture(capture);
+                    }
+                    if self.list_def_mode.is_some() && self.list_def_depth == self.stack.len() {
+                        self.finish_list_def();
                     }
                     if self.stack.len() > 1 {
                         self.stack.pop();
@@ -256,8 +368,11 @@ impl<'a> Parser<'a> {
             image_paths: self.image_paths,
             tables: self.tables,
             objects: self.objects,
-            notes: self.notes,
-            lists: self.lists,
+            annotations: self.annotations,
+            legacy_lists: self.legacy_lists,
+            list_items: self.list_items,
+            footnotes: self.footnotes,
+            endnotes: self.endnotes,
             codepage: self.codepage,
         })
     }
@@ -284,7 +399,22 @@ impl<'a> Parser<'a> {
             self.skip_chars -= 1;
             return;
         }
+        if self.list_def_mode.is_some() {
+            return;
+        }
+        if let Some(capture) = self.capture.as_mut() {
+            capture.text.push(character);
+            return;
+        }
         self.current.push(character);
+    }
+
+    fn push_raw(&mut self, character: char) {
+        if let Some(capture) = self.capture.as_mut() {
+            capture.text.push(character);
+        } else {
+            self.current.push(character);
+        }
     }
 
     fn push_str(&mut self, value: &str) {
@@ -329,7 +459,17 @@ impl<'a> Parser<'a> {
 
             if self.pending_ignorable {
                 self.pending_ignorable = false;
-                self.mark_group_skipped();
+                if !matches!(
+                    word.as_str(),
+                    "footnote"
+                        | "annotation"
+                        | "listtext"
+                        | "pntext"
+                        | "listtable"
+                        | "listoverridetable"
+                ) {
+                    self.mark_group_skipped();
+                }
             }
             self.word(&word, param);
             return Ok(());
@@ -391,6 +531,21 @@ impl<'a> Parser<'a> {
             return;
         }
 
+        if self.capture.is_some() {
+            if self.skipped() {
+                return;
+            }
+            self.capture_word(word, param);
+            return;
+        }
+        if self.list_def_mode.is_some() {
+            if self.skipped() {
+                return;
+            }
+            self.list_def_word(word, param);
+            return;
+        }
+
         if is_skipped_destination(word) {
             self.mark_group_skipped();
             return;
@@ -401,13 +556,8 @@ impl<'a> Parser<'a> {
                 self.begin_pict();
                 return;
             }
-            if word == "bin"
-                && let Some(count) = param
-            {
-                self.index = self
-                    .index
-                    .saturating_add(usize::try_from(count.max(0)).unwrap_or(0))
-                    .min(self.input.len());
+            if word == "bin" {
+                self.skip_binary(param);
             }
             return;
         }
@@ -416,28 +566,8 @@ impl<'a> Parser<'a> {
             "par" | "sect" | "page" => self.end_paragraph(),
             "line" => self.push('\n'),
             "tab" => self.push('\t'),
-            "uc" => {
-                if let Some(count) = param {
-                    let count = count.clamp(0, 16) as usize;
-                    self.uc = count;
-                    if let Some(group) = self.stack.last_mut() {
-                        group.uc = count;
-                    }
-                }
-            }
-            "u" => {
-                if let Some(code) = param {
-                    let code = if code < 0 {
-                        code.saturating_add(65536)
-                    } else {
-                        code
-                    };
-                    if let Some(character) = char::from_u32(code as u32) {
-                        self.current.push(character);
-                    }
-                    self.skip_chars = self.uc;
-                }
-            }
+            "uc" => self.set_uc(param),
+            "u" => self.push_unicode(param),
             "ansicpg" => self.codepage = param.and_then(|value| u32::try_from(value).ok()),
             "outlinelevel" => {
                 if let Some(level) = param
@@ -446,30 +576,226 @@ impl<'a> Parser<'a> {
                     self.heading = Some(level as usize + 1);
                 }
             }
-            "pard" => self.heading = None,
+            "pard" => {
+                self.heading = None;
+                self.current_ls = None;
+                self.list_level = 0;
+                self.pending_list_label.clear();
+            }
             "pict" => self.begin_pict(),
             "object" | "objdata" => {
                 self.objects += 1;
                 self.mark_group_skipped();
             }
-            "footnote" | "annotation" | "atnid" | "atnauthor" => {
-                self.notes += 1;
+            "footnote" => self.begin_capture(CaptureKind::Footnote),
+            "listtext" | "pntext" => self.begin_capture(CaptureKind::ListText),
+            "listtable" => self.begin_list_def(ListDefMode::Table),
+            "listoverridetable" => self.begin_list_def(ListDefMode::Overrides),
+            "annotation" => {
+                self.annotations += 1;
                 self.mark_group_skipped();
             }
+            "atnid" | "atnauthor" => self.mark_group_skipped(),
             "trowd" => self.tables += 1,
-            "ls" | "ilvl" => self.lists = true,
-            "cell" => self.push_str(" | "),
-            "row" => self.end_paragraph(),
-            "bin" => {
-                if let Some(count) = param {
-                    self.index = self
-                        .index
-                        .saturating_add(usize::try_from(count.max(0)).unwrap_or(0))
-                        .min(self.input.len());
+            "ls" => {
+                if let Some(value) = param {
+                    self.current_ls = (value > 0).then_some(value);
                 }
             }
+            "ilvl" => {
+                if let Some(value) = param {
+                    self.list_level = value.clamp(0, 8) as usize;
+                }
+            }
+            "pn" => {
+                self.legacy_lists += 1;
+                self.mark_group_skipped();
+            }
+            "cell" => self.push_str(" | "),
+            "row" => self.end_paragraph(),
+            "bin" => self.skip_binary(param),
             _ => {}
         }
+    }
+
+    fn set_uc(&mut self, param: Option<i32>) {
+        if let Some(count) = param {
+            let count = count.clamp(0, 16) as usize;
+            self.uc = count;
+            if let Some(group) = self.stack.last_mut() {
+                group.uc = count;
+            }
+        }
+    }
+
+    fn push_unicode(&mut self, param: Option<i32>) {
+        if let Some(code) = param {
+            let code = if code < 0 {
+                code.saturating_add(65536)
+            } else {
+                code
+            };
+            if let Some(character) = char::from_u32(code as u32) {
+                self.push_raw(character);
+            }
+            self.skip_chars = self.uc;
+        }
+    }
+
+    fn skip_binary(&mut self, param: Option<i32>) {
+        if let Some(count) = param {
+            self.index = self
+                .index
+                .saturating_add(usize::try_from(count.max(0)).unwrap_or(0))
+                .min(self.input.len());
+        }
+    }
+
+    fn begin_capture(&mut self, kind: CaptureKind) {
+        if self.capture.is_some() {
+            return;
+        }
+        self.capture = Some(Capture {
+            depth: self.stack.len(),
+            kind,
+            text: String::new(),
+        });
+    }
+
+    fn capture_word(&mut self, word: &str, param: Option<i32>) {
+        match word {
+            "par" | "sect" | "page" | "row" => self.end_paragraph(),
+            "line" => self.push('\n'),
+            "tab" => self.push('\t'),
+            "uc" => self.set_uc(param),
+            "u" => self.push_unicode(param),
+            "cell" => self.push_str(" | "),
+            "ftnalt" => {
+                if let Some(capture) = self.capture.as_mut()
+                    && capture.kind == CaptureKind::Footnote
+                {
+                    capture.kind = CaptureKind::Endnote;
+                }
+            }
+            "chftn" | "chatn" => {}
+            "bin" => self.skip_binary(param),
+            "footnote"
+            | "annotation"
+            | "atnid"
+            | "atnauthor"
+            | "pict"
+            | "object"
+            | "objdata"
+            | "listtext"
+            | "pntext"
+            | "listtable"
+            | "listoverridetable" => self.mark_group_skipped(),
+            _ => {
+                if is_skipped_destination(word) {
+                    self.mark_group_skipped();
+                }
+            }
+        }
+    }
+
+    fn finish_capture(&mut self, capture: Capture) {
+        let text = collapse_whitespace(&capture.text);
+        match capture.kind {
+            CaptureKind::ListText => self.pending_list_label = text,
+            CaptureKind::Footnote => {
+                if !text.is_empty() {
+                    self.footnotes.push(text);
+                    let marker = format!("[^{}]", self.footnotes.len());
+                    self.current.push_str(&marker);
+                }
+            }
+            CaptureKind::Endnote => {
+                if !text.is_empty() {
+                    self.endnotes.push(text);
+                    let marker = format!("[^e{}]", self.endnotes.len());
+                    self.current.push_str(&marker);
+                }
+            }
+        }
+    }
+
+    fn begin_list_def(&mut self, mode: ListDefMode) {
+        if self.list_def_mode.is_some() {
+            return;
+        }
+        self.list_def_mode = Some(mode);
+        self.list_def_depth = self.stack.len();
+        self.current_list_levels.clear();
+        self.current_list_level = None;
+        self.current_list_id = None;
+        self.current_override_list_id = None;
+    }
+
+    fn list_def_word(&mut self, word: &str, param: Option<i32>) {
+        let Some(mode) = self.list_def_mode else {
+            return;
+        };
+        match mode {
+            ListDefMode::Table => match word {
+                "list" => {
+                    self.current_list_levels.clear();
+                    self.current_list_level = None;
+                    self.current_list_id = None;
+                }
+                "listlevel" => {
+                    let level = self
+                        .current_list_level
+                        .map(|level| level.saturating_add(1))
+                        .unwrap_or(0);
+                    self.current_list_level = Some(level);
+                    self.current_list_levels
+                        .insert(level, ListLevelInfo::default());
+                }
+                "levelnfc" | "levelnfcn" => {
+                    if let (Some(level), Some(value)) = (self.current_list_level, param)
+                        && let Some(info) = self.current_list_levels.get_mut(&level)
+                    {
+                        info.nfc = value;
+                    }
+                }
+                "levelstartat" => {
+                    if let (Some(level), Some(value)) = (self.current_list_level, param)
+                        && let Some(info) = self.current_list_levels.get_mut(&level)
+                    {
+                        info.start = value.max(1);
+                    }
+                }
+                "listid" => {
+                    if let Some(id) = param {
+                        self.current_list_id = Some(id);
+                        self.list_defs
+                            .insert(id, self.current_list_levels.clone());
+                    }
+                }
+                _ => {}
+            },
+            ListDefMode::Overrides => match word {
+                "listoverride" => self.current_override_list_id = None,
+                "listid" => self.current_override_list_id = param,
+                "ls" => {
+                    if let (Some(ls), Some(list_id)) = (param, self.current_override_list_id)
+                        && ls > 0
+                    {
+                        self.list_overrides.insert(ls, list_id);
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+
+    fn finish_list_def(&mut self) {
+        self.list_def_mode = None;
+        self.list_def_depth = 0;
+        self.current_list_levels.clear();
+        self.current_list_level = None;
+        self.current_list_id = None;
+        self.current_override_list_id = None;
     }
 
     fn begin_pict(&mut self) {
@@ -529,7 +855,63 @@ impl<'a> Parser<'a> {
         self.current.push_str(&format!("![image]({path})"));
     }
 
+    fn current_list_level_info(&self) -> Option<ListLevelInfo> {
+        let ls = self.current_ls?;
+        let list_id = self.list_overrides.get(&ls).copied().unwrap_or(ls);
+        self.list_defs
+            .get(&list_id)
+            .and_then(|levels| levels.get(&(self.list_level as u32)))
+            .copied()
+    }
+
+    fn list_marker(&mut self, label: &str) -> Option<String> {
+        let info = self.current_list_level_info();
+        if label.is_empty()
+            && self.current_ls.is_none()
+            && self.list_level == 0
+            && info.is_none()
+        {
+            return None;
+        }
+        let indent = "  ".repeat(self.list_level.min(8));
+        let marker = if !label.is_empty() {
+            if is_bullet_label(label) {
+                "-".to_string()
+            } else {
+                label.to_string()
+            }
+        } else {
+            let info = info.unwrap_or_default();
+            if info.nfc == 23 || info.nfc == 255 {
+                "-".to_string()
+            } else {
+                let ls = self.current_ls.unwrap_or(0);
+                for level in (self.list_level + 1)..=8 {
+                    self.list_counters.remove(&(ls, level));
+                }
+                let counter = self
+                    .list_counters
+                    .entry((ls, self.list_level))
+                    .or_insert(info.start.max(1));
+                let number = *counter;
+                *counter = counter.saturating_add(1);
+                format_list_number(info.nfc, number)
+            }
+        };
+        Some(format!("{indent}{marker}"))
+    }
+
     fn end_paragraph(&mut self) {
+        if self.capture.is_some() {
+            self.skip_chars = 0;
+            if let Some(capture) = self.capture.as_mut()
+                && !capture.text.is_empty()
+                && !capture.text.ends_with(char::is_whitespace)
+            {
+                capture.text.push(' ');
+            }
+            return;
+        }
         self.skip_chars = 0;
         let text = self
             .current
@@ -538,12 +920,16 @@ impl<'a> Parser<'a> {
             .collect::<Vec<_>>()
             .join("\n");
         let text = text.trim();
+        let list_label = std::mem::take(&mut self.pending_list_label);
 
         if !text.is_empty() {
             if let Some(level) = self.heading.take() {
                 self.blocks
                     .push(format!("{} {}", "#".repeat(level.min(6)), text));
                 self.headings += 1;
+            } else if let Some(marker) = self.list_marker(&list_label) {
+                self.blocks.push(format!("{marker} {text}"));
+                self.list_items += 1;
             } else {
                 self.blocks.push(text.to_string());
             }
@@ -552,6 +938,7 @@ impl<'a> Parser<'a> {
 
         self.heading = None;
         self.current.clear();
+        self.pending_list_label.clear();
     }
 }
 
@@ -562,8 +949,6 @@ fn is_skipped_destination(word: &str) -> bool {
             | "colortbl"
             | "stylesheet"
             | "info"
-            | "listtable"
-            | "listoverridetable"
             | "generator"
             | "xmlnstbl"
             | "latentstyles"
@@ -584,12 +969,71 @@ fn is_skipped_destination(word: &str) -> bool {
             | "footerf"
             | "bkmkstart"
             | "bkmkend"
-            | "pn"
-            | "pntext"
             | "pntxta"
             | "pntxtb"
-            | "listtext"
     )
+}
+
+fn collapse_whitespace(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn is_bullet_label(label: &str) -> bool {
+    let mut chars = label.trim().chars();
+    match (chars.next(), chars.next()) {
+        (Some(character), None) => !character.is_ascii_digit(),
+        _ => false,
+    }
+}
+
+fn format_list_number(nfc: i32, number: i32) -> String {
+    let number = number.max(1) as u32;
+    let label = match nfc {
+        1 => roman_numeral(number),
+        2 => roman_numeral(number).to_ascii_lowercase(),
+        3 => alpha_label(number),
+        4 => alpha_label(number).to_ascii_lowercase(),
+        _ => return format!("{number}."),
+    };
+    format!("{label}.")
+}
+
+fn alpha_label(number: u32) -> String {
+    let mut value = number.max(1);
+    let mut out = String::new();
+    while value > 0 {
+        let remainder = (value - 1) % 26;
+        out.insert(0, (b'A' + remainder as u8) as char);
+        value = (value - 1) / 26;
+    }
+    out
+}
+
+fn roman_numeral(number: u32) -> String {
+    const VALUES: &[(u32, &str)] = &[
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut value = number;
+    let mut out = String::new();
+    for (amount, symbol) in VALUES {
+        while value >= *amount {
+            out.push_str(symbol);
+            value -= amount;
+        }
+    }
+    out
 }
 
 fn decode_hex(hex: &str) -> Vec<u8> {
@@ -696,16 +1140,16 @@ Baris\line dua\par
     }
 
     #[test]
-    fn reports_lost_list_numbering() {
+    fn keeps_fallback_list_numbering() {
         let rtf = br"{\rtf1\ansi\pard\ls1\ilvl0 Butir satu\par}";
         let converted = convert(rtf).unwrap();
         let content = String::from_utf8(converted.files[0].bytes.clone()).unwrap();
-        assert_eq!(content, "Butir satu\n");
+        assert_eq!(content, "1. Butir satu\n");
         assert!(
             converted
                 .warnings
                 .iter()
-                .any(|warning| warning.code == "LIST_NUMBERING_NOT_EXTRACTED"),
+                .all(|warning| warning.code != "LIST_NUMBERING_NOT_EXTRACTED"),
             "{:?}",
             converted.warnings
         );

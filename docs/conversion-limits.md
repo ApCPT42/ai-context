@@ -107,8 +107,16 @@ setiap paket.
 - Gambar PNG dan JPEG diekstrak ke `images/` dan diberi tautan Markdown.
   Gambar ganda yang identik hanya disimpan sekali. Format gambar lain, data
   rusak, atau gambar di atas 16 MiB diberi peringatan `IMAGES_NOT_EXTRACTED`.
-- Objek tertanam, catatan, dan nomor daftar belum diekstrak. Tabel ditulis
-  sebagai teks dengan pemisah ` | `. Peringatan sesuai jenisnya muncul.
+- Catatan kaki dan catatan akhir diekstrak ke bagian `## Footnotes` dan
+  `## Endnotes`. Setiap catatan memakai penanda `[^n]` atau `[^e1]` pada teks
+  dan baris `[^n]: isi` di bagian akhir.
+- Daftar memakai label dari `listtext`/`pntext`, atau tabel daftar RTF
+  (`listtable`/`listoverridetable`) dengan format desimal, Romawi, huruf, dan
+  bullet. Daftar format lama `\pn` tetap memberi peringatan
+  `LIST_NUMBERING_NOT_EXTRACTED`.
+- Objek tertanam dan anotasi/komentar belum diekstrak. Peringatan:
+  `OBJECTS_NOT_EXTRACTED` dan `NOTES_NOT_EXTRACTED`. Tabel ditulis sebagai teks
+  dengan pemisah ` | ` dan peringatan `TABLES_FLATTENED`.
 
 ## Batas ODT
 
@@ -195,3 +203,6 @@ setiap paket.
 - XLSX sekarang mengekstrak definisi pivot table dan metadata cache-nya ke
   `metadata/pivot_tables.json` dan `metadata/workbook.json` per sheet.
   Sebelumnya hanya ada peringatan.
+- RTF sekarang mengekstrak catatan kaki/akhir ke `## Footnotes`/`## Endnotes`
+  dan mempertahankan nomor serta label daftar. Sebelumnya catatan hilang dan
+  daftar menjadi paragraf biasa.
