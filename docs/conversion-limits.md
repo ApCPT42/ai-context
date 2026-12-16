@@ -127,9 +127,14 @@ setiap paket.
   (`listtable`/`listoverridetable`) dengan format desimal, Romawi, huruf, dan
   bullet. Daftar format lama `\pn` tetap memberi peringatan
   `LIST_NUMBERING_NOT_EXTRACTED`.
-- Objek tertanam dan anotasi/komentar belum diekstrak. Peringatan:
-  `OBJECTS_NOT_EXTRACTED` dan `NOTES_NOT_EXTRACTED`. Tabel ditulis sebagai teks
-  dengan pemisah ` | ` dan peringatan `TABLES_FLATTENED`.
+- Komentar/annotasi diekstrak ke bagian `## Comments` dengan penanda `[^c1]`,
+  `[^c2]`, dan seterusnya pada teks, serta baris `[^c1]: Nama: isi` di bagian
+  akhir. Isi beberapa paragraf digabung menjadi satu baris. Nama penulis
+  diambil dari `atnauthor`; tanpa nama, baris hanya berisi isi komentar.
+  Tanggal dan referensi belum ditulis. Anotasi kosong atau rusak tetap memberi
+  peringatan `NOTES_NOT_EXTRACTED`.
+- Objek tertanam belum diekstrak. Peringatan: `OBJECTS_NOT_EXTRACTED`. Tabel
+  ditulis sebagai teks dengan pemisah ` | ` dan peringatan `TABLES_FLATTENED`.
 
 ## Batas ODT
 
@@ -234,3 +239,6 @@ setiap paket.
   status selesai, memakai nama penulis dari `ppt/authors.xml`. Komentar legacy
   yang sama pada slide yang sama dilewati agar tidak dobel. Sebelumnya
   komentar modern dilewati dan hanya ada peringatan.
+- RTF sekarang mengekstrak komentar/annotasi ke bagian `## Comments` dengan
+  penanda `[^c1]`, `[^c2]`, dan seterusnya serta nama penulis dari
+  `atnauthor`. Sebelumnya anotasi dibuang dan hanya ada peringatan.

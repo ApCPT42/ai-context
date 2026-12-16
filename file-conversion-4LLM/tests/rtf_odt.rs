@@ -262,6 +262,38 @@ Penutup{\chftn}{\*\footnote\ftnalt\pard\plain Catatan akhir.}.\par
     );
 }
 
+#[test]
+fn rtf_extracts_annotations_into_markdown() {
+    let root = TempRoot::new("rtf-annotations");
+    let output = root.output();
+    let rtf = br#"{\rtf1\ansi
+Halo{\atnid bz}{\atnauthor Ana}\chatn{\*\annotation{\*\atnref 42}Perlu dicek.\par Baris dua.} dunia.\par
+Penutup\chatn{\*\annotation Tanpa penulis.}.\par
+}"#;
+    let source = root.file("berkomentar.rtf", rtf);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-rtf-annotations",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        content,
+        "Halo[^c1] dunia.\n\nPenutup[^c2].\n\n## Comments\n\n[^c1]: Ana: Perlu dicek. Baris dua.\n\n[^c2]: Tanpa penulis.\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "NOTES_NOT_EXTRACTED")
+    );
+}
+
 fn real_png() -> Vec<u8> {
     let mut out = Vec::new();
     {

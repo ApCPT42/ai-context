@@ -9,10 +9,10 @@ const MAX_RTF_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 /// Convert one RTF document into Markdown paragraphs.
 ///
 /// The reader keeps text, paragraph breaks, tabs, headings (`\outlinelevel`),
-/// footnotes/endnotes, list markers, Unicode escapes, and embedded PNG/JPEG
-/// pictures. Font tables, styles, objects, headers, footers, and annotations
-/// are not extracted; unsupported images, tables, objects, annotations, and
-/// legacy lists produce an explicit warning.
+/// footnotes/endnotes, annotations/comments, list markers, Unicode escapes,
+/// and embedded PNG/JPEG pictures. Font tables, styles, objects, headers, and
+/// footers are not extracted; unsupported images, tables, objects, and legacy
+/// lists produce an explicit warning.
 pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     let parsed = Parser::new(bytes).run()?;
 
@@ -50,12 +50,12 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             ),
         ));
     }
-    if parsed.annotations > 0 {
+    if parsed.annotations_failed > 0 {
         warnings.push(warning(
             "NOTES_NOT_EXTRACTED",
             &format!(
-                "{} comment or annotation group(s) were not extracted.",
-                parsed.annotations
+                "{} comment or annotation group(s) could not be extracted.",
+                parsed.annotations_failed
             ),
         ));
     }
@@ -95,6 +95,18 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             content.push_str(&format!("[^e{}]: {note}", index + 1));
         }
     }
+    if !parsed.comments.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str("## Comments\n\n");
+        for (index, comment) in parsed.comments.iter().enumerate() {
+            if index > 0 {
+                content.push_str("\n\n");
+            }
+            content.push_str(&format!("[^c{}]: {comment}", index + 1));
+        }
+    }
     if !content.is_empty() {
         content.push('\n');
     }
@@ -118,6 +130,9 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             parsed.footnotes.len(),
             parsed.endnotes.len()
         ));
+    }
+    if !parsed.comments.is_empty() {
+        summary.push(format!("Comments extracted: {}.", parsed.comments.len()));
     }
 
     let mut files = vec![OutputFile {
@@ -147,11 +162,12 @@ struct Parsed {
     image_paths: Vec<String>,
     tables: usize,
     objects: usize,
-    annotations: usize,
+    annotations_failed: usize,
     legacy_lists: usize,
     list_items: usize,
     footnotes: Vec<String>,
     endnotes: Vec<String>,
+    comments: Vec<String>,
     codepage: Option<u32>,
 }
 
@@ -180,6 +196,8 @@ enum CaptureKind {
     Footnote,
     Endnote,
     ListText,
+    Annotation,
+    AnnotationAuthor,
 }
 
 struct Capture {
@@ -225,11 +243,13 @@ struct Parser<'a> {
     pict: Option<PictState>,
     tables: usize,
     objects: usize,
-    annotations: usize,
+    annotations_failed: usize,
     legacy_lists: usize,
     list_items: usize,
     footnotes: Vec<String>,
     endnotes: Vec<String>,
+    comments: Vec<String>,
+    pending_author: Option<String>,
     capture: Option<Capture>,
     list_def_mode: Option<ListDefMode>,
     list_def_depth: usize,
@@ -267,11 +287,13 @@ impl<'a> Parser<'a> {
             pict: None,
             tables: 0,
             objects: 0,
-            annotations: 0,
+            annotations_failed: 0,
             legacy_lists: 0,
             list_items: 0,
             footnotes: Vec::new(),
             endnotes: Vec::new(),
+            comments: Vec::new(),
+            pending_author: None,
             capture: None,
             list_def_mode: None,
             list_def_depth: 0,
@@ -368,11 +390,12 @@ impl<'a> Parser<'a> {
             image_paths: self.image_paths,
             tables: self.tables,
             objects: self.objects,
-            annotations: self.annotations,
+            annotations_failed: self.annotations_failed,
             legacy_lists: self.legacy_lists,
             list_items: self.list_items,
             footnotes: self.footnotes,
             endnotes: self.endnotes,
+            comments: self.comments,
             codepage: self.codepage,
         })
     }
@@ -463,6 +486,7 @@ impl<'a> Parser<'a> {
                     word.as_str(),
                     "footnote"
                         | "annotation"
+                        | "atnauthor"
                         | "listtext"
                         | "pntext"
                         | "listtable"
@@ -591,11 +615,11 @@ impl<'a> Parser<'a> {
             "listtext" | "pntext" => self.begin_capture(CaptureKind::ListText),
             "listtable" => self.begin_list_def(ListDefMode::Table),
             "listoverridetable" => self.begin_list_def(ListDefMode::Overrides),
-            "annotation" => {
-                self.annotations += 1;
-                self.mark_group_skipped();
+            "annotation" => self.begin_capture(CaptureKind::Annotation),
+            "atnauthor" => self.begin_capture(CaptureKind::AnnotationAuthor),
+            "atnid" | "atndate" | "atnref" | "atnparent" | "atntime" | "atnicn" => {
+                self.mark_group_skipped()
             }
-            "atnid" | "atnauthor" => self.mark_group_skipped(),
             "trowd" => self.tables += 1,
             "ls" => {
                 if let Some(value) = param {
@@ -683,6 +707,13 @@ impl<'a> Parser<'a> {
             | "annotation"
             | "atnid"
             | "atnauthor"
+            | "atndate"
+            | "atnref"
+            | "atnparent"
+            | "atntime"
+            | "atnicn"
+            | "atrfstart"
+            | "atrfend"
             | "pict"
             | "object"
             | "objdata"
@@ -715,6 +746,25 @@ impl<'a> Parser<'a> {
                     let marker = format!("[^e{}]", self.endnotes.len());
                     self.current.push_str(&marker);
                 }
+            }
+            CaptureKind::AnnotationAuthor => {
+                if !text.is_empty() {
+                    self.pending_author = Some(text);
+                }
+            }
+            CaptureKind::Annotation => {
+                let author = self.pending_author.take().filter(|value| !value.is_empty());
+                if text.is_empty() {
+                    self.annotations_failed += 1;
+                    return;
+                }
+                let body = match author {
+                    Some(author) => format!("{author}: {text}"),
+                    None => text,
+                };
+                self.comments.push(body);
+                let marker = format!("[^c{}]", self.comments.len());
+                self.current.push_str(&marker);
             }
         }
     }
