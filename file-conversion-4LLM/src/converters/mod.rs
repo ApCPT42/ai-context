@@ -54,7 +54,11 @@ pub(crate) fn convert(
         | Format::Rtf
         | Format::Odt
         | Format::Png
-        | Format::Jpg => Err(ConvertError::UnsupportedFormat {
+        | Format::Jpg
+        | Format::Gif
+        | Format::Bmp
+        | Format::Tiff
+        | Format::Webp => Err(ConvertError::UnsupportedFormat {
             extension: format.as_str().to_string(),
         }),
     }

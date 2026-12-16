@@ -64,14 +64,118 @@ fn one_pixel_png() -> Vec<u8> {
     out
 }
 
+fn gif_header(width: u16, height: u16) -> Vec<u8> {
+    let mut out = b"GIF89a".to_vec();
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    out
+}
+
+fn bmp_header(width: u32, height: i32) -> Vec<u8> {
+    let mut out = vec![0u8; 26];
+    out[..2].copy_from_slice(b"BM");
+    out[14..18].copy_from_slice(&40u32.to_le_bytes());
+    out[18..22].copy_from_slice(&(width as i32).to_le_bytes());
+    out[22..26].copy_from_slice(&height.to_le_bytes());
+    out
+}
+
+fn tiff_header(width: u32, height: u32) -> Vec<u8> {
+    let mut out = vec![0u8; 38];
+    out[..2].copy_from_slice(b"II");
+    out[2..4].copy_from_slice(&42u16.to_le_bytes());
+    out[4..8].copy_from_slice(&8u32.to_le_bytes());
+    out[8..10].copy_from_slice(&2u16.to_le_bytes());
+    out[10..12].copy_from_slice(&256u16.to_le_bytes());
+    out[12..14].copy_from_slice(&4u16.to_le_bytes());
+    out[14..18].copy_from_slice(&1u32.to_le_bytes());
+    out[18..22].copy_from_slice(&width.to_le_bytes());
+    out[22..24].copy_from_slice(&257u16.to_le_bytes());
+    out[24..26].copy_from_slice(&4u16.to_le_bytes());
+    out[26..30].copy_from_slice(&1u32.to_le_bytes());
+    out[30..34].copy_from_slice(&height.to_le_bytes());
+    out
+}
+
+fn webp_vp8x(width: u32, height: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&22u32.to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(b"VP8X");
+    out.extend_from_slice(&10u32.to_le_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    let width = (width - 1).to_le_bytes();
+    let height = (height - 1).to_le_bytes();
+    out.extend_from_slice(&width[..3]);
+    out.extend_from_slice(&height[..3]);
+    out
+}
+
+fn one_pixel_bmp() -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&58u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&54u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&1i32.to_le_bytes());
+    out.extend_from_slice(&1i32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&4u32.to_le_bytes());
+    out.extend_from_slice(&2835i32.to_le_bytes());
+    out.extend_from_slice(&2835i32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    out
+}
+
 #[test]
-fn detects_png_and_jpg_images() {
+fn detects_supported_image_formats() {
     let root = TempRoot::new("detect");
     let png_path = root.file("foto.png", &one_pixel_png());
     assert_eq!(detect_file(&png_path).unwrap().format, Format::Png);
 
     let jpg_path = root.file("foto.jpg", &[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
     assert_eq!(detect_file(&jpg_path).unwrap().format, Format::Jpg);
+
+    let cases = [
+        ("foto.gif", gif_header(1, 1), Format::Gif),
+        ("foto.bmp", bmp_header(1, 1), Format::Bmp),
+        ("foto.tif", tiff_header(1, 1), Format::Tiff),
+        ("foto.webp", webp_vp8x(1, 1), Format::Webp),
+    ];
+    for (name, bytes, format) in cases {
+        let path = root.file(name, &bytes);
+        assert_eq!(detect_file(&path).unwrap().format, format, "{name}");
+    }
+}
+
+#[test]
+fn huge_extra_image_formats_are_rejected_before_decode() {
+    let root = TempRoot::new("huge-extra-images");
+    let cases = [
+        ("besar.gif", gif_header(6000, 6000)),
+        ("besar.bmp", bmp_header(6000, 6000)),
+        ("besar.tif", tiff_header(6000, 6000)),
+        ("besar.webp", webp_vp8x(6000, 6000)),
+    ];
+    for (index, (name, bytes)) in cases.into_iter().enumerate() {
+        let output = root.output(&format!("output-{index}"));
+        let source = root.file(name, &bytes);
+        let error = convert(&ConvertRequest::new(
+            source.as_path(),
+            output.as_path(),
+            format!("task-image-huge-extra-{index}"),
+        ))
+        .unwrap_err();
+        assert_eq!(error.code(), "image_too_large", "{name}");
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0, "{name}");
+    }
 }
 
 #[test]
@@ -135,6 +239,28 @@ fn png_image_is_decoded_and_metadata_is_written() {
     assert_eq!(metadata["width"], 1);
     assert_eq!(metadata["height"], 1);
     assert_eq!(metadata["ocr"]["engine"], "Windows.Media.Ocr");
+    assert!(outcome.package_dir.join("content.md").is_file());
+    assert_eq!(outcome.manifest.status, Status::Partial);
+}
+
+#[test]
+fn bmp_image_is_decoded_and_metadata_is_written() {
+    let root = TempRoot::new("bmp");
+    let output = root.output("output");
+    let source = root.file("putih.bmp", &one_pixel_bmp());
+
+    let outcome = convert(
+        &ConvertRequest::new(source.as_path(), output.as_path(), "task-image-bmp")
+            .with_ocr_language(OcrLanguage::En),
+    )
+    .unwrap();
+
+    let metadata_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/image.json")).unwrap();
+    let metadata: serde_json::Value = serde_json::from_str(&metadata_text).unwrap();
+    assert_eq!(metadata["format"], "bmp");
+    assert_eq!(metadata["width"], 1);
+    assert_eq!(metadata["height"], 1);
     assert!(outcome.package_dir.join("content.md").is_file());
     assert_eq!(outcome.manifest.status, Status::Partial);
 }

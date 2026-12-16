@@ -22,7 +22,7 @@ onMounted(async () => {
     </header>
 
     <p class="notice">
-      Tahap ini mengonversi TXT, Markdown, SQL, HTML, PDF, DOC, DOCX, PPTX, RTF, ODT, CSV, JSON, XML, XLSX, XLS, PNG, dan JPG. Konversi berjalan lokal, dan
+      Tahap ini mengonversi TXT, Markdown, SQL, HTML, PDF, DOC, DOCX, PPTX, RTF, ODT, CSV, JSON, XML, XLSX, XLS, PNG, JPG, GIF, BMP, TIFF, dan WebP. Konversi berjalan lokal, dan
       file sumber tidak diubah. Folder output boleh di mana saja, di drive mana pun. Satu file
       yang gagal tidak menghentikan file lain; setiap file mendapat status sukses, partial, atau
       gagal.
@@ -41,7 +41,7 @@ onMounted(async () => {
         <li>TXT, Markdown, dan SQL menjadi <code>content.md</code></li>
         <li>HTML menjadi Markdown, dengan tabel dan tautan gambar</li>
         <li>PDF menjadi Markdown per halaman, dengan gambar di <code>images/</code>; halaman scan memakai OCR Windows lokal dengan bahasa yang dipilih</li>
-        <li>PNG dan JPG menjadi Markdown lewat OCR Windows lokal dengan bahasa yang dipilih</li>
+        <li>PNG, JPG, GIF, BMP, TIFF, dan WebP menjadi Markdown lewat OCR Windows lokal dengan bahasa yang dipilih</li>
         <li>DOCX menjadi Markdown, dengan heading, tabel, catatan kaki, komentar, dan gambar</li>
         <li>RTF dan ODT menjadi Markdown, dengan heading, daftar, tabel, dan gambar; ODT juga mengambil catatan kaki, catatan akhir, dan nomor daftar berurutan</li>
         <li>PPTX menjadi Markdown per slide di <code>slides/</code>, dengan catatan pembicara</li>

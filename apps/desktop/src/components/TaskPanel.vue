@@ -38,6 +38,11 @@ const SUPPORTED_EXTENSIONS = [
   "png",
   "jpg",
   "jpeg",
+  "gif",
+  "bmp",
+  "tif",
+  "tiff",
+  "webp",
 ];
 
 const OCR_LANGUAGES: ReadonlyArray<{ value: OcrLanguage; label: string }> = [
@@ -71,7 +76,7 @@ const {
 } = useTask("conversion");
 
 const needsOcrSources = computed(() =>
-  sources.value.some((path) => /\.(pdf|png|jpe?g)$/i.test(path)),
+  sources.value.some((path) => /\.(pdf|png|jpe?g|gif|bmp|tiff?|webp)$/i.test(path)),
 );
 
 const ocrOptions = computed(() =>
@@ -373,8 +378,8 @@ async function run() {
   <div class="panel">
     <h2>Konversi file</h2>
     <p class="panel-note">
-      Pilih file TXT, Markdown, SQL, HTML, PDF, DOC, DOCX, PPTX, RTF, ODT, CSV, JSON, XML, XLSX, XLS, PNG, atau JPG. Setiap file menjadi satu paket di folder
-      output. File sumber tidak diubah, dan paket lama tidak ditimpa. OCR hanya dipakai untuk halaman PDF tanpa teks dan untuk gambar PNG/JPG. Pakai Tambah folder untuk mengambil file dari folder beserta subfoldernya.
+      Pilih file TXT, Markdown, SQL, HTML, PDF, DOC, DOCX, PPTX, RTF, ODT, CSV, JSON, XML, XLSX, XLS, PNG, JPG, GIF, BMP, TIFF, atau WebP. Setiap file menjadi satu paket di folder
+      output. File sumber tidak diubah, dan paket lama tidak ditimpa. OCR hanya dipakai untuk halaman PDF tanpa teks dan untuk gambar. Pakai Tambah folder untuk mengambil file dari folder beserta subfoldernya.
     </p>
 
     <div
@@ -469,7 +474,7 @@ async function run() {
       <template v-if="ocrPacksLoading">Memeriksa paket OCR Windows...</template>
       <template v-else-if="installedOcrSummary">
         Paket OCR terpasang: {{ installedOcrSummary }}. Bahasa yang dipilih dipakai untuk halaman PDF
-        tanpa teks dan untuk gambar PNG/JPG.
+        tanpa teks dan untuk gambar.
       </template>
       <template v-else>Tidak ada paket OCR Windows terpasang.</template>
     </p>
@@ -477,7 +482,7 @@ async function run() {
       Gagal memeriksa paket OCR: {{ ocrPacksError }}
     </p>
     <p v-if="ocrBlocked" class="panel-note warning-text">
-      Pasang paket OCR Windows untuk memulai konversi PDF tanpa teks atau gambar PNG/JPG.
+      Pasang paket OCR Windows untuk memulai konversi PDF tanpa teks atau gambar.
     </p>
 
     <div class="field">

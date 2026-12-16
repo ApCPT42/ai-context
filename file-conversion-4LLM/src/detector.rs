@@ -29,6 +29,10 @@ pub enum Format {
     Odt,
     Png,
     Jpg,
+    Gif,
+    Bmp,
+    Tiff,
+    Webp,
 }
 
 impl Format {
@@ -52,6 +56,10 @@ impl Format {
             Self::Odt => "odt",
             Self::Png => "png",
             Self::Jpg => "jpg",
+            Self::Gif => "gif",
+            Self::Bmp => "bmp",
+            Self::Tiff => "tiff",
+            Self::Webp => "webp",
         }
     }
 }
@@ -80,6 +88,10 @@ fn format_from_extension(extension: &str) -> Option<Format> {
         "odt" => Format::Odt,
         "png" => Format::Png,
         "jpg" | "jpeg" => Format::Jpg,
+        "gif" => Format::Gif,
+        "bmp" => Format::Bmp,
+        "tif" | "tiff" => Format::Tiff,
+        "webp" => Format::Webp,
         _ => return None,
     })
 }
@@ -135,6 +147,10 @@ pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
             Format::Pdf => kind.contains("PDF"),
             Format::Png => kind.contains("PNG"),
             Format::Jpg => kind.contains("JPEG"),
+            Format::Gif => kind.contains("GIF"),
+            Format::Bmp => kind.contains("BMP"),
+            Format::Tiff => kind.contains("TIFF"),
+            Format::Webp => kind.contains("WebP"),
             _ => false,
         };
         if !allowed {
@@ -180,6 +196,18 @@ fn sniff_binary(head: &[u8]) -> Option<&'static str> {
     }
     if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
         return Some("a GIF image");
+    }
+    if head.len() >= 18 && head.starts_with(b"BM") {
+        let dib_size = u32::from_le_bytes([head[14], head[15], head[16], head[17]]);
+        if matches!(dib_size, 12 | 40 | 52 | 56 | 64 | 108 | 124) {
+            return Some("a BMP image");
+        }
+    }
+    if head.starts_with(b"II*\0") || head.starts_with(b"MM\0*") {
+        return Some("a TIFF image");
+    }
+    if head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == b"WEBP" {
+        return Some("a WebP image");
     }
     if head.contains(&0) {
         return Some("binary data");

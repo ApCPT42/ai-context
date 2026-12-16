@@ -162,19 +162,21 @@ setiap paket.
   Tanggal dan status selesai belum ditulis.
 - Gambar diekstrak ke `images/`; tabel menjadi tabel Markdown.
 
-## Batas PNG/JPG
+## Batas gambar
 
+- Format gambar yang didukung: PNG, JPEG, GIF, BMP, TIFF, dan WebP.
 - Hanya teks hasil OCR Windows yang diambil, ke `content.md` dengan bagian
-  `## OCR Result`.
+  `## OCR Result`. GIF dan TIFF multi-halaman hanya memakai frame pertama.
 - Ukuran gambar dicek dari header sebelum decode: maksimal 25 juta piksel dan
   10.000 piksel per sisi. Gambar yang lebih besar ditolak dengan kode
   `image_too_large`.
 - Butuh paket OCR Windows yang terpasang (Indonesia atau English). Tanpa paket,
   file tetap menjadi paket partial dengan peringatan `OCR_UNAVAILABLE` dan
   `NO_TEXT`.
-- Ukuran gambar, bahasa OCR, dan status ekstraksi dicatat di
+- Ukuran gambar, format, bahasa OCR, dan status ekstraksi dicatat di
   `metadata/image.json`. Peringatan `OCR_APPLIED` muncul karena OCR dapat salah.
-- TIFF, GIF, WebP, dan BMP belum didukung.
+- WebP butuh codec WebP Windows. Jika codec tidak tersedia, konversi gagal
+  dengan kode `invalid_image`.
 
 ## Batas umum
 
@@ -217,6 +219,9 @@ setiap paket.
   `metadata/images.json`. Sebelumnya hanya ada peringatan.
 - File PNG dan JPG sekarang bisa dikonversi lewat OCR Windows. Sebelumnya
   format ini ditolak.
+- File GIF, BMP, TIFF, dan WebP sekarang bisa dikonversi lewat OCR Windows.
+  Ukuran pikselnya dicek dari header sebelum decode. Sebelumnya format ini
+  ditolak.
 - ODT sekarang mengambil catatan kaki/akhir dan mempertahankan nomor daftar
   berurutan. Sebelumnya catatan hilang dan daftar menjadi bullet.
 - XLSX sekarang mengambil komentar sel lama dan mengisi shared formula dari

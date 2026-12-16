@@ -3,7 +3,7 @@
 //! Converts UTF-8 or UTF-16 text files (`.txt`, `.md`, `.markdown`, `.sql`,
 //! `.csv`, `.json`, `.xml`, `.html`, `.htm`), `.pdf` files, `.doc` and `.docx`
 //! documents, `.pptx` presentations, `.xlsx` and `.xls` workbooks, `.rtf`
-//! documents, `.odt` text documents, and `.png`/`.jpg` images into a
+//! documents, `.odt` text documents, and `.png`/`.jpg`/`.gif`/`.bmp`/`.tif`/`.tiff`/`.webp` images into a
 //! deterministic package:
 //!
 //! ```text
@@ -23,7 +23,7 @@
 //! failed conversion leaves no half-written package.
 //!
 //! Legacy `.doc` files need a local LibreOffice installation. PDF pages
-//! without a text layer and PNG/JPG images use an installed Windows OCR
+//! without a text layer and image files use an installed Windows OCR
 //! language pack.
 
 mod converters;

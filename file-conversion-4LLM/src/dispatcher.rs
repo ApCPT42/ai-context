@@ -116,7 +116,12 @@ pub fn convert(request: &ConvertRequest) -> Result<ConversionOutcome, ConvertErr
         Format::Pdf => converters::pdf::convert(&bytes, request.ocr_language)?,
         Format::Rtf => converters::rtf::convert(&bytes)?,
         Format::Odt => converters::odt::convert(&bytes)?,
-        Format::Png | Format::Jpg => {
+        Format::Png
+        | Format::Jpg
+        | Format::Gif
+        | Format::Bmp
+        | Format::Tiff
+        | Format::Webp => {
             converters::image::convert(&bytes, &detection.extension, request.ocr_language)?
         }
         Format::Txt
