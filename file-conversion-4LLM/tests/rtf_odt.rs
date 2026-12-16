@@ -431,6 +431,53 @@ fn odt_extracts_footnotes_and_endnotes() {
 }
 
 #[test]
+fn odt_extracts_annotations_into_markdown() {
+    let root = TempRoot::new("odt-annotations");
+    let output = root.output();
+    let content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:dc="http://purl.org/dc/elements/1.1/">
+<office:body><office:text>
+  <text:p>Halo <text:span>dunia<office:annotation office:name="c1"><dc:creator>Ana</dc:creator><dc:date>2026-12-16T08:00:00</dc:date><text:p>Perlu <text:span>dicek</text:span>.</text:p><text:p>Baris dua.</text:p></office:annotation></text:span> dan <office:annotation office:name="c2"><dc:creator>Budi</dc:creator><text:p>Komentar kedua</text:p><text:list><text:list-item><text:p>Butir satu</text:p></text:list-item><text:list-item><text:p>Butir dua</text:p></text:list-item></text:list></office:annotation>selesai.</text:p>
+  <text:p>Teks <office:annotation office:name="c3"><text:p>Komentar rentang</text:p></office:annotation>dianotasi<office:annotation-end office:name="c3"/> selesai.</text:p>
+  <table:table><table:table-row><table:table-cell><office:annotation office:name="c4"><dc:creator>Citra</dc:creator><text:p>Komentar sel</text:p></office:annotation><text:p>Nilai sel</text:p></table:table-cell></table:table-row></table:table>
+</office:text></office:body>
+</office:document-content>"#;
+    let bytes = package_bytes(&[
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.text",
+        ),
+        ("content.xml", content.as_bytes()),
+    ]);
+    let source = root.file("berkomentar.odt", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-odt-annotations",
+    ))
+    .unwrap();
+
+    let markdown = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        markdown,
+        "Halo dunia[^c1] dan [^c2]selesai.\n\nTeks [^c3]dianotasi selesai.\n\n| [^c4] Nilai sel |\n| --- |\n\n## Comments\n\n[^c1]: Ana: Perlu dicek. Baris dua.\n\n[^c2]: Budi: Komentar kedua Butir satu Butir dua\n\n[^c3]: Komentar rentang\n\n[^c4]: Citra: Komentar sel\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "ANNOTATIONS_NOT_EXTRACTED")
+    );
+}
+
+#[test]
 fn odt_unsupported_media_is_not_reported_as_missing() {
     let root = TempRoot::new("odt-media");
     let output = root.output();

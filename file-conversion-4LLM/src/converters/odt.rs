@@ -62,21 +62,12 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         tables: 0,
         footnotes: Vec::new(),
         endnotes: Vec::new(),
-        annotations: 0,
+        comments: Vec::new(),
         missing_images: 0,
     };
     renderer.blocks(&mut zip, text)?;
 
     let mut warnings = Vec::new();
-    if renderer.annotations > 0 {
-        warnings.push(warning(
-            "ANNOTATIONS_NOT_EXTRACTED",
-            &format!(
-                "{} comment or annotation group(s) were not extracted.",
-                renderer.annotations
-            ),
-        ));
-    }
     if renderer.non_decimal_lists > 0 {
         warnings.push(warning(
             "LIST_FORMAT_SIMPLIFIED",
@@ -130,6 +121,18 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             content.push_str(&format!("[^e{}]: {note}", index + 1));
         }
     }
+    if !renderer.comments.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str("## Comments\n\n");
+        for (index, comment) in renderer.comments.iter().enumerate() {
+            if index > 0 {
+                content.push_str("\n\n");
+            }
+            content.push_str(&format!("[^c{}]: {comment}", index + 1));
+        }
+    }
     if !content.is_empty() {
         content.push('\n');
     }
@@ -170,6 +173,12 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             "Footnotes extracted: {}, endnotes extracted: {}.",
             renderer.footnotes.len(),
             renderer.endnotes.len()
+        ));
+    }
+    if !renderer.comments.is_empty() {
+        summary.push(format!(
+            "Comments extracted: {}.",
+            renderer.comments.len()
         ));
     }
 
@@ -238,7 +247,7 @@ struct Renderer {
     tables: usize,
     footnotes: Vec<String>,
     endnotes: Vec<String>,
-    annotations: usize,
+    comments: Vec<String>,
     missing_images: usize,
 }
 
@@ -265,7 +274,13 @@ impl Renderer {
                         self.paragraphs += 1;
                     }
                 }
-                "annotation" => self.annotations += 1,
+                "annotation" => {
+                    let marker = self.annotation_marker(zip, element)?;
+                    if !marker.is_empty() {
+                        self.blocks.push(marker);
+                        self.paragraphs += 1;
+                    }
+                }
                 _ => {}
             }
         }
@@ -448,6 +463,9 @@ impl Renderer {
                         out.push_str(text);
                     }
                 }
+                Node::Element(element) if element.name == "annotation" => {
+                    out.push_str(&self.annotation_marker(zip, element)?);
+                }
                 Node::Element(element) => {
                     out.push_str(&self.inline(zip, element)?);
                 }
@@ -499,13 +517,70 @@ impl Renderer {
                         }
                     }
                     "note" => out.push_str(&self.note(zip, child)?),
-                    "annotation" => self.annotations += 1,
-                    "bookmark" | "bookmark-start" | "bookmark-end" | "meta" | "meta-field" => {}
+                    "annotation" => out.push_str(&self.annotation_marker(zip, child)?),
+                    "annotation-end"
+                    | "bookmark"
+                    | "bookmark-start"
+                    | "bookmark-end"
+                    | "meta"
+                    | "meta-field" => {}
                     _ => out.push_str(&self.inline(zip, child)?),
                 },
             }
         }
         Ok(out)
+    }
+
+    /// Read one annotation and return its Markdown reference marker.
+    fn annotation_marker(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        annotation: &Element,
+    ) -> Result<String, ConvertError> {
+        let mut parts = Vec::new();
+        self.annotation_parts(zip, annotation, &mut parts)?;
+        let text = parts.join(" ");
+        if text.is_empty() {
+            return Ok(String::new());
+        }
+        let author = annotation
+            .child("creator")
+            .map(|creator| collapse_whitespace(&creator.text()))
+            .filter(|author| !author.is_empty());
+        let body = match author {
+            Some(author) => format!("{author}: {text}"),
+            None => text,
+        };
+        self.comments.push(body);
+        Ok(format!("[^c{}]", self.comments.len()))
+    }
+
+    fn annotation_parts(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        annotation: &Element,
+        parts: &mut Vec<String>,
+    ) -> Result<(), ConvertError> {
+        for node in &annotation.children {
+            let Node::Element(element) = node else {
+                continue;
+            };
+            match element.name.as_str() {
+                "p" | "h" => {
+                    let text = collapse_whitespace(&self.inline(zip, element)?);
+                    if !text.is_empty() {
+                        parts.push(text);
+                    }
+                }
+                "list" => {
+                    for item in element.children_named("list-item") {
+                        self.annotation_parts(zip, item, parts)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Read one footnote or endnote and return its Markdown reference marker.

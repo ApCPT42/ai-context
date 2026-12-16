@@ -133,8 +133,12 @@ setiap paket.
   mulai dari `text:start-value`. Format nomor selain angka (misalnya huruf atau
   Romawi) ditulis dengan angka desimal dan diberi peringatan
   `LIST_FORMAT_SIMPLIFIED`.
-- Komentar/annotasi ODT belum diekstrak. Peringatan:
-  `ANNOTATIONS_NOT_EXTRACTED`.
+- Komentar/annotasi ODT diekstrak ke bagian `## Comments` dengan penanda
+  `[^c1]`, `[^c2]`, dan seterusnya pada teks, serta baris `[^c1]: Nama: isi`
+  di bagian akhir. Isi beberapa paragraf dan daftar dalam anotasi digabung
+  menjadi satu baris. Nama penulis diambil dari `dc:creator`; tanpa nama, baris
+  hanya berisi isi komentar. Balasan thread ditulis sebagai komentar terpisah.
+  Tanggal dan status selesai belum ditulis.
 - Gambar diekstrak ke `images/`; tabel menjadi tabel Markdown.
 
 ## Batas PNG/JPG
@@ -217,3 +221,6 @@ setiap paket.
 - RTF sekarang mengekstrak catatan kaki/akhir ke `## Footnotes`/`## Endnotes`
   dan mempertahankan nomor serta label daftar. Sebelumnya catatan hilang dan
   daftar menjadi paragraf biasa.
+- ODT sekarang mengekstrak komentar/annotasi ke bagian `## Comments` dengan
+  penanda `[^c1]`, `[^c2]`, dan seterusnya. Sebelumnya anotasi dibuang dan
+  hanya ada peringatan.
