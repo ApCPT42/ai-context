@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use crate::detector::Format;
 use crate::error::ConvertError;
 use crate::manifest::{Artifact, Warning};
@@ -35,13 +37,14 @@ pub(crate) fn convert(
     format: Format,
     source_stem: &str,
     text: &str,
+    source_dir: Option<&Path>,
 ) -> Result<Converted, ConvertError> {
     match format {
         Format::Txt | Format::Md | Format::Sql => text::convert(format, text),
         Format::Csv => csv::convert(source_stem, text),
         Format::Json => json::convert(source_stem, text),
         Format::Xml => xml::convert(source_stem, text),
-        Format::Html => html::convert(source_stem, text),
+        Format::Html => html::convert(source_stem, text, source_dir),
         Format::Xlsx
         | Format::Xls
         | Format::Doc

@@ -52,6 +52,17 @@ setiap paket.
   `LAYOUT_NOT_RECONSTRUCTED`.
 - Halaman tanpa lapisan teks (scan) butuh paket OCR Windows yang terpasang.
 
+## Batas HTML
+
+- Gambar lokal dengan path relatif disalin ke `images/` dan tautan Markdown-nya
+  diganti. Path dengan `%20` dan query string didukung. Format yang disalin:
+  PNG, JPEG, GIF, WebP, BMP, dan SVG. Ukuran maksimal 16 MiB per gambar.
+- Gambar remote (`http`, `https`, `//`), path absolut, path dengan `..`, file
+  yang hilang, atau isi yang bukan gambar yang dikenali tetap ditulis sebagai
+  tautan dan memberi peringatan `IMAGES_NOT_EXTRACTED`. Tautan remote memberi
+  peringatan `REMOTE_URLS_NOT_FETCHED`.
+- Script dan style dilewati dengan peringatan `SCRIPTS_SKIPPED`.
+
 ## Batas XLSX
 
 - Data chart disimpan di `charts/*.json`, termasuk kategori dan nilai cached.
@@ -242,3 +253,6 @@ setiap paket.
 - RTF sekarang mengekstrak komentar/annotasi ke bagian `## Comments` dengan
   penanda `[^c1]`, `[^c2]`, dan seterusnya serta nama penulis dari
   `atnauthor`. Sebelumnya anotasi dibuang dan hanya ada peringatan.
+- HTML sekarang menyalin gambar lokal relatif ke `images/` dan mengganti
+  tautannya. Sebelumnya gambar hanya menjadi tautan dan memberi peringatan
+  walaupun file ada di folder yang sama.

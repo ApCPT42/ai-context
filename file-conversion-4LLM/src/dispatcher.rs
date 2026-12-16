@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use crate::converters;
@@ -127,7 +127,18 @@ pub fn convert(request: &ConvertRequest) -> Result<ConversionOutcome, ConvertErr
         | Format::Xml
         | Format::Html => {
             let text = crate::text::decode(&bytes, &request.source)?;
-            let mut converted = converters::convert(detection.format, &source_stem, &text)?;
+            let source_dir = request.source.parent().unwrap_or_else(|| Path::new("."));
+            let source_dir = if source_dir.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                source_dir
+            };
+            let mut converted = converters::convert(
+                detection.format,
+                &source_stem,
+                &text,
+                Some(source_dir),
+            )?;
             if text.is_empty() && !matches!(detection.format, Format::Json | Format::Xml) {
                 converted.warnings.push(Warning {
                     code: "EMPTY_INPUT".to_string(),

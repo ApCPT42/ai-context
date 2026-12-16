@@ -14,7 +14,7 @@
 //! ├── slides/             # one Markdown file per PPTX slide
 //! ├── tables/             # CSV, or a table from JSON/XML/XLSX/XLS sheets
 //! ├── metadata/           # JSON data, XML text, workbook inventory, formulas
-//! ├── images/             # images from DOCX, PPTX, XLSX, PDF, ODT, or RTF
+//! ├── images/             # images from DOCX, PPTX, XLSX, PDF, ODT, RTF, or HTML
 //! └── charts/             # chart data as JSON
 //! ```
 //!

@@ -964,6 +964,95 @@ fn converts_html_to_markdown_without_fetching_remote_content() {
 }
 
 #[test]
+fn html_copies_local_images_into_the_package() {
+    let root = TempRoot::new("html-local-images");
+    let output = root.output();
+    root.file("foto satu.png", png());
+    let assets = root.path.join("aset");
+    fs::create_dir_all(&assets).unwrap();
+    fs::write(assets.join("grafik.png"), png()).unwrap();
+
+    let html = r#"<!DOCTYPE html>
+<html><body>
+  <h2>Galeri</h2>
+  <p><img src="foto%20satu.png" alt="foto"></p>
+  <p><img src="aset/grafik.png?v=1" alt="grafik"></p>
+</body></html>"#;
+    let source = root.file("galeri.html", html.as_bytes());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-html-local-images",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("![foto](images/foto%20satu.png)"), "{content}");
+    assert!(content.contains("![grafik](images/grafik.png)"), "{content}");
+    assert_eq!(
+        fs::read(outcome.package_dir.join("images/foto satu.png")).unwrap(),
+        png()
+    );
+    assert_eq!(
+        fs::read(outcome.package_dir.join("images/grafik.png")).unwrap(),
+        png()
+    );
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success);
+    assert_eq!(
+        manifest
+            .artifacts
+            .iter()
+            .filter(|item| item.kind == "image")
+            .count(),
+        2
+    );
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|item| item.code == "IMAGES_NOT_EXTRACTED")
+    );
+}
+
+#[test]
+fn html_keeps_unsafe_and_missing_local_images_as_links() {
+    let root = TempRoot::new("html-bad-images");
+    let output = root.output();
+    let html = r#"<html><body>
+  <p>Halo</p>
+  <img src="../rahasia.png" alt="luar">
+  <img src="hilang.png" alt="hilang">
+</body></html>"#;
+    let source = root.file("halaman.html", html.as_bytes());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-html-bad-images",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("![luar](../rahasia.png)"), "{content}");
+    assert!(content.contains("![hilang](hilang.png)"), "{content}");
+    assert!(!outcome.package_dir.join("images").exists());
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "IMAGES_NOT_EXTRACTED"
+                && warning.message.contains("2 image reference(s)")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
 fn html_without_text_is_partial() {
     let root = TempRoot::new("html-empty");
     let output = root.output();

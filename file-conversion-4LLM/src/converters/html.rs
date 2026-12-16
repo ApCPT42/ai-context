@@ -1,18 +1,30 @@
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::path::Path;
+
 use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
 use crate::error::ConvertError;
+use crate::staging::sanitize_stem;
+
+const MAX_HTML_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Convert one HTML document into Markdown. The parser is tolerant; it never
-/// loads linked resources, scripts, or remote images.
-pub(crate) fn convert(_source_stem: &str, text: &str) -> Result<Converted, ConvertError> {
-    let rendered = render(text);
+/// loads scripts, remote images, or files outside the HTML folder. Local
+/// relative images are copied into the package.
+pub(crate) fn convert(
+    _source_stem: &str,
+    text: &str,
+    base_dir: Option<&Path>,
+) -> Result<Converted, ConvertError> {
+    let rendered = render_with(text, base_dir);
 
     let mut warnings = Vec::new();
-    if rendered.images > 0 {
+    if rendered.images_not_extracted > 0 {
         warnings.push(warning(
             "IMAGES_NOT_EXTRACTED",
             &format!(
-                "{} image reference(s) stay as links; HTML images are not downloaded or copied.",
-                rendered.images
+                "{} image reference(s) stay as links; remote, unsafe, or unreadable HTML images are not copied.",
+                rendered.images_not_extracted
             ),
         ));
     }
@@ -41,17 +53,26 @@ pub(crate) fn convert(_source_stem: &str, text: &str) -> Result<Converted, Conve
         warnings.push(warning("NO_TEXT", "No narrative text was found in the page."));
     }
 
+    let copied = rendered.image_paths.len();
+    let mut files = vec![OutputFile {
+        path: "content.md".to_string(),
+        bytes: content.into_bytes(),
+    }];
+    files.extend(rendered.image_files);
+    let mut artifacts = vec![artifact("content", "content.md")];
+    for path in &rendered.image_paths {
+        artifacts.push(artifact("image", path));
+    }
+
     Ok(Converted {
-        files: vec![OutputFile {
-            path: "content.md".to_string(),
-            bytes: content.into_bytes(),
-        }],
-        artifacts: vec![artifact("content", "content.md")],
+        files,
+        artifacts,
         warnings,
         summary: vec![format!(
-            "HTML: {} blocks, {} image links, {} tables.",
+            "HTML: {} blocks, {} image reference(s) ({} copied locally), {} tables.",
             rendered.blocks.len(),
             rendered.images,
+            copied,
             rendered.tables
         )],
     })
@@ -60,6 +81,9 @@ pub(crate) fn convert(_source_stem: &str, text: &str) -> Result<Converted, Conve
 struct Rendered {
     blocks: Vec<String>,
     images: usize,
+    images_not_extracted: usize,
+    image_files: Vec<OutputFile>,
+    image_paths: Vec<String>,
     remote_urls: usize,
     scripts: usize,
     tables: usize,
@@ -78,9 +102,17 @@ enum Token {
     Text(String),
 }
 
+#[cfg(test)]
 fn render(html: &str) -> Rendered {
+    render_with(html, None)
+}
+
+fn render_with(html: &str, base_dir: Option<&Path>) -> Rendered {
     let tokens = tokenize(html);
-    let mut renderer = Renderer::default();
+    let mut renderer = Renderer {
+        base_dir,
+        ..Renderer::default()
+    };
     for token in tokens {
         renderer.token(token);
     }
@@ -98,7 +130,7 @@ struct TableState {
 }
 
 #[derive(Default)]
-struct Renderer {
+struct Renderer<'a> {
     blocks: Vec<String>,
     current: String,
     quote_depth: usize,
@@ -109,12 +141,18 @@ struct Renderer {
     link: Option<String>,
     formats: Vec<(String, &'static str)>,
     images: usize,
+    images_not_extracted: usize,
     remote_urls: usize,
     scripts: usize,
     tables: usize,
+    base_dir: Option<&'a Path>,
+    image_cache: HashMap<String, String>,
+    used_image_names: HashSet<String>,
+    image_files: Vec<OutputFile>,
+    image_paths: Vec<String>,
 }
 
-impl Renderer {
+impl Renderer<'_> {
     fn token(&mut self, token: Token) {
         match token {
             Token::Text(text) => self.text(&text),
@@ -258,12 +296,25 @@ impl Renderer {
                 if src.is_empty() {
                     return;
                 }
-                if src.starts_with("http://") || src.starts_with("https://") {
-                    self.remote_urls += 1;
-                }
                 let alt = attr("alt").unwrap_or_default();
                 self.images += 1;
-                self.current.push_str(&format!("![{alt}]({src})"));
+                let trimmed = src.trim();
+                if trimmed.starts_with("http://")
+                    || trimmed.starts_with("https://")
+                    || trimmed.starts_with("//")
+                {
+                    self.remote_urls += 1;
+                    self.images_not_extracted += 1;
+                    self.current.push_str(&format!("![{alt}]({src})"));
+                    return;
+                }
+                if let Some(path) = self.local_image(&src) {
+                    self.current
+                        .push_str(&format!("![{alt}]({})", link_path(&path)));
+                } else {
+                    self.images_not_extracted += 1;
+                    self.current.push_str(&format!("![{alt}]({src})"));
+                }
             }
             "table" => {
                 self.flush();
@@ -386,16 +437,181 @@ impl Renderer {
         self.blocks.push(text);
     }
 
+    fn local_image(&mut self, src: &str) -> Option<String> {
+        if let Some(path) = self.image_cache.get(src) {
+            return Some(path.clone());
+        }
+        let base_dir = self.base_dir?;
+        let relative = local_relative_path(src)?;
+        let file_name = relative.last()?.clone();
+        let (stem, extension) = file_name.rsplit_once('.')?;
+        let extension = extension.to_ascii_lowercase();
+        if !matches!(
+            extension.as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg"
+        ) {
+            return None;
+        }
+
+        let base_canonical = fs::canonicalize(base_dir).ok()?;
+        let mut candidate = base_canonical.clone();
+        for segment in &relative {
+            candidate.push(segment);
+        }
+        let canonical = fs::canonicalize(&candidate).ok()?;
+        if !canonical.starts_with(&base_canonical) {
+            return None;
+        }
+        let metadata = fs::metadata(&canonical).ok()?;
+        if !metadata.is_file()
+            || metadata.len() == 0
+            || metadata.len() > MAX_HTML_IMAGE_BYTES
+        {
+            return None;
+        }
+        let bytes = fs::read(&canonical).ok()?;
+        if bytes.is_empty() || bytes.len() as u64 > MAX_HTML_IMAGE_BYTES {
+            return None;
+        }
+
+        let extension = if extension == "jpeg" {
+            "jpg".to_string()
+        } else {
+            extension
+        };
+        if !image_matches(&bytes, &extension) {
+            return None;
+        }
+
+        let base = sanitize_stem(stem);
+        let mut name = format!("{base}.{extension}");
+        let mut attempt = 2;
+        while self.used_image_names.contains(&name) {
+            name = format!("{base}-{attempt}.{extension}");
+            attempt += 1;
+        }
+        self.used_image_names.insert(name.clone());
+
+        let path = format!("images/{name}");
+        self.image_files.push(OutputFile {
+            path: path.clone(),
+            bytes,
+        });
+        self.image_paths.push(path.clone());
+        self.image_cache.insert(src.to_string(), path.clone());
+        Some(path)
+    }
+
     fn finish(mut self) -> Rendered {
         self.flush();
         Rendered {
             blocks: self.blocks,
             images: self.images,
+            images_not_extracted: self.images_not_extracted,
+            image_files: self.image_files,
+            image_paths: self.image_paths,
             remote_urls: self.remote_urls,
             scripts: self.scripts,
             tables: self.tables,
         }
     }
+}
+
+/// Turn a relative `src` into safe path segments. Absolute paths, URLs, drive
+/// letters, and `..` segments return `None`.
+fn local_relative_path(src: &str) -> Option<Vec<String>> {
+    let trimmed = src.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.starts_with('\\')
+        || trimmed.contains(':')
+    {
+        return None;
+    }
+    let without_suffix = trimmed.split(['?', '#']).next().unwrap_or_default();
+    if without_suffix.is_empty() {
+        return None;
+    }
+    let decoded = percent_decode(without_suffix)?;
+    let normalized = decoded.replace('\\', "/");
+    if normalized.starts_with('/') || normalized.contains(':') {
+        return None;
+    }
+    let mut segments = Vec::new();
+    for segment in normalized.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => return None,
+            other => segments.push(other.to_string()),
+        }
+    }
+    if segments.is_empty() {
+        None
+    } else {
+        Some(segments)
+    }
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return None;
+            }
+            let high = hex_digit(bytes[index + 1])?;
+            let low = hex_digit(bytes[index + 2])?;
+            out.push((high << 4) | low);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn image_matches(bytes: &[u8], extension: &str) -> bool {
+    match extension {
+        "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        "webp" => {
+            bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
+        }
+        "bmp" => bytes.starts_with(b"BM"),
+        "svg" => {
+            let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_ascii_lowercase();
+            head.contains("<svg")
+        }
+        _ => false,
+    }
+}
+
+/// Percent-encode spaces and other reserved characters in a Markdown link.
+fn link_path(path: &str) -> String {
+    let mut target = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        let plain = byte.is_ascii_alphanumeric()
+            || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/');
+        if plain {
+            target.push(char::from(byte));
+        } else {
+            target.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    target
 }
 
 fn language_from_class(class: &str) -> Option<&str> {
