@@ -318,6 +318,78 @@ fn pptx_with_comments() -> Vec<u8> {
     ])
 }
 
+fn pptx_with_modern_comments() -> Vec<u8> {
+    pptx_modern_comment_fixture(true)
+}
+
+fn pptx_with_unlinked_modern_comment_part() -> Vec<u8> {
+    pptx_modern_comment_fixture(false)
+}
+
+fn pptx_modern_comment_fixture(linked: bool) -> Vec<u8> {
+    let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
+</p:presentation>"#;
+    let presentation_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+<Relationship Id="rId3" Type="http://schemas.microsoft.com/office/2018/10/relationships/authors" Target="authors.xml"/>
+</Relationships>"#;
+    let slide = r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Rencana</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld>
+</p:sld>"#;
+    let slide_rels = if linked {
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId5" Type="http://schemas.microsoft.com/office/2018/10/relationships/comments" Target="../comments/modernComment_256_0001.xml"/>
+<Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="../comments/comment1.xml"/>
+</Relationships>"#
+    } else {
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"/>"#
+    };
+    let modern_authors = r#"<p188:authorLst xmlns:p188="http://schemas.microsoft.com/office/powerpoint/2018/8/main">
+<p188:author id="{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}" name="Ana" initials="A"/>
+<p188:author id="{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}" name="Budi" initials="B"/>
+</p188:authorLst>"#;
+    let modern_comments = r#"<p188:cmLst xmlns:p188="http://schemas.microsoft.com/office/powerpoint/2018/8/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pc="http://schemas.microsoft.com/office/powerpoint/2013/main/command">
+<p188:cm id="{11111111-1111-1111-1111-111111111111}" authorId="{aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa}" created="2026-12-16T08:00:00" status="resolved">
+<pc:sldMkLst><pc:docMk/><pc:sldMk cId="0" sldId="256"/></pc:sldMkLst>
+<p188:replyLst>
+<p188:reply id="{22222222-2222-2222-2222-222222222222}" authorId="{bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb}" created="2026-12-16T09:00:00"><p188:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Sudah dicek</a:t></a:r></a:p></p188:txBody></p188:reply>
+</p188:replyLst>
+<p188:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Perlu dicek</a:t></a:r></a:p><a:p><a:r><a:t>Baris dua</a:t></a:r></a:p></p188:txBody>
+</p188:cm>
+<p188:cm id="{33333333-3333-3333-3333-333333333333}" authorId="{bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb}" created="2026-12-16T10:00:00">
+<p188:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>Tanpa balasan</a:t></a:r></a:p></p188:txBody>
+</p188:cm>
+</p188:cmLst>"#;
+    let legacy_authors = r#"<p:cmAuthorLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+<p:cmAuthor id="0" name="Ana" initials="A" lastIdx="2" clrIdx="0"/>
+</p:cmAuthorLst>"#;
+    let legacy_comments = r#"<p:cmLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+<p:cm authorId="0" dt="2026-12-16T08:00:00Z" idx="1"><p:pos x="10" y="10"/><p:text>Perlu dicek Baris dua</p:text></p:cm>
+<p:cm authorId="0" dt="2026-12-16T10:00:00Z" idx="2"><p:pos x="20" y="20"/><p:text>Catatan lama</p:text></p:cm>
+</p:cmLst>"#;
+
+    let mut parts: Vec<(&str, &[u8])> = vec![
+        ("ppt/presentation.xml", presentation.as_bytes()),
+        (
+            "ppt/_rels/presentation.xml.rels",
+            presentation_rels.as_bytes(),
+        ),
+        ("ppt/slides/slide1.xml", slide.as_bytes()),
+        ("ppt/slides/_rels/slide1.xml.rels", slide_rels.as_bytes()),
+        ("ppt/authors.xml", modern_authors.as_bytes()),
+        (
+            "ppt/comments/modernComment_256_0001.xml",
+            modern_comments.as_bytes(),
+        ),
+    ];
+    if linked {
+        parts.push(("ppt/commentAuthors.xml", legacy_authors.as_bytes()));
+        parts.push(("ppt/comments/comment1.xml", legacy_comments.as_bytes()));
+    }
+    package_bytes(&parts)
+}
+
 fn pptx_with_unlinked_comment_part() -> Vec<u8> {
     let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
@@ -737,6 +809,76 @@ fn pptx_unlinked_comment_part_is_reported() {
 
     let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
     assert!(!content.contains("Tidak ditautkan"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "COMMENTS_NOT_EXTRACTED"
+                && warning.message.contains("1 comment part(s)")),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn pptx_extracts_modern_threaded_comments() {
+    let root = TempRoot::new("pptx-modern-comments");
+    let output = root.output();
+    let source = root.file("komentar-modern.pptx", &pptx_with_modern_comments());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pptx-modern-comments",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("### Comments"), "{content}");
+    assert!(
+        content.contains("- Ana [resolved]: Perlu dicek Baris dua"),
+        "{content}"
+    );
+    assert!(content.contains("  - Budi: Sudah dicek"), "{content}");
+    assert!(content.contains("- Budi: Tanpa balasan"), "{content}");
+    assert!(content.contains("- Ana: Catatan lama"), "{content}");
+    assert_eq!(content.matches("Perlu dicek Baris dua").count(), 1, "{content}");
+    let slide = fs::read_to_string(outcome.package_dir.join("slides/slide_01.md")).unwrap();
+    assert!(slide.contains("  - Budi: Sudah dicek"), "{slide}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success);
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "COMMENTS_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn pptx_unlinked_modern_comment_part_is_reported() {
+    let root = TempRoot::new("pptx-modern-comments-unlinked");
+    let output = root.output();
+    let source = root.file(
+        "komentar-modern-lain.pptx",
+        &pptx_with_unlinked_modern_comment_part(),
+    );
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pptx-modern-comments-unlinked",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(!content.contains("Perlu dicek"), "{content}");
 
     let manifest = read_manifest(&outcome.package_dir);
     assert_eq!(manifest.status, Status::Partial);

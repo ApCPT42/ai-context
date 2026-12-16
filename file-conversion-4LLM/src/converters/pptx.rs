@@ -16,10 +16,13 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         .map_err(|error| invalid(&format!("file is not a readable ZIP archive: {error}")))?;
     let comment_parts: Vec<String> = zip
         .file_names()
-        .filter(|name| name.starts_with("ppt/comments/"))
+        .filter(|name| {
+            name.starts_with("ppt/comments/")
+                && name.ends_with(".xml")
+                && !name.contains("/_rels/")
+        })
         .map(str::to_string)
         .collect();
-    let comment_authors = read_comment_authors(&mut zip)?;
     let mut extracted_comment_parts = HashSet::new();
 
     let presentation_xml = ooxml::part_text(&mut zip, "ppt/presentation.xml")
@@ -29,6 +32,8 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         .map_err(|error| invalid(&format!("ppt/presentation.xml is not valid XML: {error}")))?;
     let rels = ooxml::relationships(&mut zip, "ppt/presentation.xml")
         .map_err(|error| invalid(&error))?;
+    let comment_authors = read_comment_authors(&mut zip)?;
+    let modern_comment_authors = read_modern_comment_authors(&mut zip, &rels)?;
 
     let mut slide_parts = Vec::new();
     if let Some(list) = presentation.child("presentation").and_then(|value| value.child("sldIdLst")) {
@@ -84,18 +89,46 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             slide.notes = read_notes(&mut zip, &notes_part)?;
         }
 
-        for rel in slide_rels.values() {
+        let mut comment_rels: Vec<(&String, &ooxml::Relationship)> = slide_rels.iter().collect();
+        comment_rels.sort_by(|left, right| left.0.cmp(right.0));
+        let mut modern_comments: Vec<SlideComment> = Vec::new();
+        let mut legacy_comments: Vec<SlideComment> = Vec::new();
+        for (_, rel) in comment_rels {
             if !rel.kind.ends_with("/comments") {
                 continue;
             }
             let Some(comment_part) = ooxml::resolve_target(part, &rel.target) else {
                 continue;
             };
-            if let Some(comments) = read_comments(&mut zip, &comment_part, &comment_authors)? {
-                slide.comments = comments;
-                extracted_comment_parts.insert(comment_part);
+            let modern = is_modern_comment_rel(&rel.kind, &comment_part);
+            let parsed = if modern {
+                read_modern_comments(&mut zip, &comment_part, &modern_comment_authors)?
+            } else {
+                read_comments(&mut zip, &comment_part, &comment_authors)?
+            };
+            let Some(comments) = parsed else {
+                continue;
+            };
+            extracted_comment_parts.insert(comment_part);
+            if modern {
+                modern_comments.extend(comments);
+            } else {
+                legacy_comments.extend(comments);
             }
         }
+        let mut comments = modern_comments;
+        if !comments.is_empty() {
+            let existing: HashSet<(String, String)> =
+                comments.iter().map(comment_key).collect();
+            for comment in legacy_comments {
+                if !existing.contains(&comment_key(&comment)) {
+                    comments.push(comment);
+                }
+            }
+        } else {
+            comments = legacy_comments;
+        }
+        slide.comments = comments;
 
         renderer.slides.push(slide);
     }
@@ -195,7 +228,27 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         if !slide.comments.is_empty() {
             markdown.push_str("\n### Comments\n\n");
             for comment in &slide.comments {
-                markdown.push_str(&format!("- {comment}\n"));
+                markdown.push_str("- ");
+                if let Some(author) = comment.author.as_deref() {
+                    markdown.push_str(author);
+                    if comment.resolved {
+                        markdown.push_str(" [resolved]");
+                    }
+                    markdown.push_str(": ");
+                } else if comment.resolved {
+                    markdown.push_str("[resolved] ");
+                }
+                markdown.push_str(&comment.text);
+                markdown.push('\n');
+                for reply in &comment.replies {
+                    markdown.push_str("  - ");
+                    if let Some(author) = reply.author.as_deref() {
+                        markdown.push_str(author);
+                        markdown.push_str(": ");
+                    }
+                    markdown.push_str(&reply.text);
+                    markdown.push('\n');
+                }
             }
             text_found = true;
         }
@@ -248,7 +301,13 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     let comment_count: usize = renderer
         .slides
         .iter()
-        .map(|slide| slide.comments.len())
+        .map(|slide| {
+            slide
+                .comments
+                .iter()
+                .map(|comment| 1 + comment.replies.len())
+                .sum::<usize>()
+        })
         .sum();
     let mut summary = vec![format!(
         "Presentation: {} slides, {} images, {} charts.",
@@ -273,7 +332,19 @@ struct Slide {
     title: Option<String>,
     blocks: Vec<String>,
     notes: Vec<String>,
-    comments: Vec<String>,
+    comments: Vec<SlideComment>,
+}
+
+struct SlideComment {
+    author: Option<String>,
+    text: String,
+    resolved: bool,
+    replies: Vec<SlideReply>,
+}
+
+struct SlideReply {
+    author: Option<String>,
+    text: String,
 }
 
 struct Renderer {
@@ -676,7 +747,7 @@ fn read_comments(
     zip: &mut ZipArchive<Cursor<&[u8]>>,
     part: &str,
     authors: &HashMap<String, String>,
-) -> Result<Option<Vec<String>>, ConvertError> {
+) -> Result<Option<Vec<SlideComment>>, ConvertError> {
     let Some(xml) = ooxml::part_text(zip, part).map_err(|error| invalid(&error))? else {
         return Ok(None);
     };
@@ -705,12 +776,176 @@ fn read_comments(
             .attr("authorId")
             .and_then(|id| authors.get(id))
             .cloned();
-        comments.push(match author {
-            Some(author) => format!("{author}: {text}"),
-            None => text,
+        comments.push(SlideComment {
+            author,
+            text,
+            resolved: false,
+            replies: Vec::new(),
         });
     }
     Ok(Some(comments))
+}
+
+fn is_modern_comment_rel(kind: &str, target: &str) -> bool {
+    (kind.contains("schemas.microsoft.com/office/") && kind.ends_with("/comments"))
+        || target.starts_with("ppt/comments/modernComment")
+}
+
+fn comment_key(comment: &SlideComment) -> (String, String) {
+    (
+        comment
+            .author
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase(),
+        collapse_whitespace(&comment.text).to_ascii_lowercase(),
+    )
+}
+
+fn read_modern_comment_authors(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    presentation_rels: &HashMap<String, ooxml::Relationship>,
+) -> Result<HashMap<String, String>, ConvertError> {
+    let mut parts: Vec<String> = presentation_rels
+        .values()
+        .filter(|rel| {
+            rel.kind.contains("schemas.microsoft.com/office/") && rel.kind.ends_with("/authors")
+        })
+        .filter_map(|rel| ooxml::resolve_target("ppt/presentation.xml", &rel.target))
+        .collect();
+    parts.sort();
+    parts.dedup();
+    if parts.is_empty() {
+        parts.push("ppt/authors.xml".to_string());
+    }
+    let mut authors = HashMap::new();
+    for part in parts {
+        let Some(xml) = ooxml::part_text(zip, &part).map_err(|error| invalid(&error))? else {
+            continue;
+        };
+        let root = xmltree::parse(&xml).map_err(|error| {
+            invalid(&format!(
+                "comment authors part '{part}' is not valid XML: {error}"
+            ))
+        })?;
+        let Some(list) = root.child("authorLst") else {
+            continue;
+        };
+        for author in list.children_named("author") {
+            let Some(id) = author.attr("id") else {
+                continue;
+            };
+            let name = author
+                .attr("name")
+                .map(collapse_whitespace)
+                .filter(|value| !value.is_empty())
+                .or_else(|| {
+                    author
+                        .attr("initials")
+                        .map(collapse_whitespace)
+                        .filter(|value| !value.is_empty())
+                });
+            if let Some(name) = name {
+                authors.insert(guid_key(id), name);
+            }
+        }
+    }
+    Ok(authors)
+}
+
+fn read_modern_comments(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    part: &str,
+    authors: &HashMap<String, String>,
+) -> Result<Option<Vec<SlideComment>>, ConvertError> {
+    let Some(xml) = ooxml::part_text(zip, part).map_err(|error| invalid(&error))? else {
+        return Ok(None);
+    };
+    let root = xmltree::parse(&xml).map_err(|error| {
+        invalid(&format!(
+            "modern comments part '{part}' is not valid XML: {error}"
+        ))
+    })?;
+    let Some(list) = root.child("cmLst") else {
+        return Ok(None);
+    };
+    let entries: Vec<&Element> = list.children_named("cm").collect();
+    if !entries.is_empty() && !entries.iter().any(|entry| entry.child("txBody").is_some()) {
+        return Ok(None);
+    }
+    let mut comments = Vec::new();
+    for entry in entries {
+        let text = entry
+            .child("txBody")
+            .map(comment_body_text)
+            .unwrap_or_default();
+        if text.is_empty() {
+            continue;
+        }
+        let author = modern_author(authors, entry.attr("authorId").unwrap_or_default());
+        let resolved = entry
+            .attr("status")
+            .map(|status| {
+                matches!(
+                    status.to_ascii_lowercase().as_str(),
+                    "resolved" | "closed"
+                )
+            })
+            .unwrap_or(false);
+        let replies = entry
+            .child("replyLst")
+            .map(|list| {
+                list.children_named("reply")
+                    .filter_map(|reply| {
+                        let text = reply
+                            .child("txBody")
+                            .map(comment_body_text)
+                            .unwrap_or_default();
+                        if text.is_empty() {
+                            return None;
+                        }
+                        Some(SlideReply {
+                            author: modern_author(
+                                authors,
+                                reply.attr("authorId").unwrap_or_default(),
+                            ),
+                            text,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        comments.push(SlideComment {
+            author,
+            text,
+            resolved,
+            replies,
+        });
+    }
+    Ok(Some(comments))
+}
+
+fn comment_body_text(body: &Element) -> String {
+    body.children_named("p")
+        .map(|paragraph| collapse_whitespace(&paragraph.text()))
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn modern_author(authors: &HashMap<String, String>, id: &str) -> Option<String> {
+    if id.trim().is_empty() {
+        return None;
+    }
+    authors.get(&guid_key(id)).cloned()
+}
+
+fn guid_key(value: &str) -> String {
+    value
+        .trim()
+        .trim_matches(|character: char| character == '{' || character == '}')
+        .to_ascii_lowercase()
 }
 
 fn collapse_whitespace(value: &str) -> String {

@@ -102,9 +102,15 @@ setiap paket.
   `CHART_RENDER_UNAVAILABLE`.
 - Chart yang tidak dapat dibaca ditandai `CHARTS_NOT_EXTRACTED`. Teks di slide
   tetap ada.
-- Komentar slide lama diekstrak ke bagian `### Comments`, dengan format
-  `- Nama: isi`. Komentar model modern dan komentar tanpa bagian yang cocok
-  tetap diberi peringatan `COMMENTS_NOT_EXTRACTED`.
+- Komentar slide legacy dan modern diekstrak ke bagian `### Comments`.
+  Komentar legacy ditulis `- Nama: isi`. Thread modern ditulis sebagai bullet
+  utama dengan balasan menjorok `  - Nama: balasan`; status selesai ditandai
+  `[resolved]` setelah nama penulis. Nama penulis diambil dari
+  `ppt/commentAuthors.xml` atau `ppt/authors.xml`; baris tanpa nama penulis
+  tetap ditulis tanpa awalan nama. Komentar legacy yang sama dengan komentar
+  modern pada slide yang sama dilewati agar tidak dobel. Part komentar yang
+  tidak terhubung atau tidak dikenali tetap memberi peringatan
+  `COMMENTS_NOT_EXTRACTED`.
 - Teks, bullet, tabel, gambar, dan catatan pembicara diekstrak.
 - Satu file Markdown ditulis per slide di `slides/`.
 
@@ -224,3 +230,7 @@ setiap paket.
 - ODT sekarang mengekstrak komentar/annotasi ke bagian `## Comments` dengan
   penanda `[^c1]`, `[^c2]`, dan seterusnya. Sebelumnya anotasi dibuang dan
   hanya ada peringatan.
+- PPTX sekarang mengekstrak komentar threaded modern beserta balasan dan
+  status selesai, memakai nama penulis dari `ppt/authors.xml`. Komentar legacy
+  yang sama pada slide yang sama dilewati agar tidak dobel. Sebelumnya
+  komentar modern dilewati dan hanya ada peringatan.
