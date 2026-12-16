@@ -84,14 +84,13 @@ setiap paket.
 - Conditional formatting diekstrak ke `metadata/conditional_formatting.json` dan
   `metadata/workbook.json` per sheet. Isinya jenis aturan, rentang, operator,
   formula, `cfvo`, warna, prioritas, dan gaya `dxfs` (huruf, isi sel, format
-  angka).
+  angka). Aturan di dalam `extLst` (format x14) juga diekstrak: tipe, formula
+  `xm:f`, `cfvo`, warna data bar, dan `sqref` dari `xm:sqref`.
 - Data validation diekstrak ke `metadata/data_validations.json` dan
   `metadata/workbook.json` per sheet. Isinya jenis, rentang, formula, pesan,
   dan opsi. Nilai `hide_drop_down` berasal dari `showDropDown="1"` (Excel
-  memakai arti terbalik: 1 berarti dropdown disembunyikan).
-- Aturan conditional formatting atau data validation di dalam `extLst` (format
-  ekstensi Excel) belum diekstrak dan tetap memberi peringatan
-  `CONDITIONAL_FORMATTING_NOT_EXTRACTED` atau `DATA_VALIDATION_NOT_EXTRACTED`.
+  memakai arti terbalik: 1 berarti dropdown disembunyikan). Data validation di
+  dalam `extLst` (format x14) juga diekstrak.
 - Pivot table diekstrak ke `metadata/pivot_tables.json` dan
   `metadata/workbook.json` per sheet. Isinya nama, `cache_id`, lokasi, field
   baris/kolom/filter/nilai, pivot field beserta item, gaya, dan metadata cache
@@ -256,3 +255,6 @@ setiap paket.
 - HTML sekarang menyalin gambar lokal relatif ke `images/` dan mengganti
   tautannya. Sebelumnya gambar hanya menjadi tautan dan memberi peringatan
   walaupun file ada di folder yang sama.
+- XLSX sekarang mengekstrak conditional formatting dan data validation di dalam
+  `extLst` (format x14), termasuk formula `xm:f` dan rentang `xm:sqref`.
+  Sebelumnya aturan ini hanya memberi peringatan.

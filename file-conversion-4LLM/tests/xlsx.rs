@@ -381,12 +381,28 @@ const RICH_FORMATTING_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <extLst>
 <ext uri="{78C0D931-6437-407d-A8EE-F0AAD7539E65}">
 <x14:dataValidations count="1"><x14:dataValidation type="list" sqref="C1"><x14:formula1><xm:f xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">Sheet1!$A$1:$A$2</xm:f></x14:formula1></x14:dataValidation></x14:dataValidations>
+<x14:conditionalFormattings xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main">
+<x14:conditionalFormatting>
+<x14:cfRule type="expression" priority="4" dxfId="0"><xm:f>AND(A1&gt;0,A1&lt;100)</xm:f></x14:cfRule>
+<xm:sqref>E1:E3</xm:sqref>
+</x14:conditionalFormatting>
+<x14:conditionalFormatting>
+<x14:cfRule type="dataBar" priority="5">
+<x14:dataBar minLength="0" maxLength="90" showValue="0">
+<x14:cfvo type="autoMin"/>
+<x14:cfvo type="autoMax"/>
+<x14:fillColor rgb="FF638EC6"/>
+</x14:dataBar>
+</x14:cfRule>
+<xm:sqref>F1:F3</xm:sqref>
+</x14:conditionalFormatting>
+</x14:conditionalFormattings>
 </ext>
 </extLst>
 </worksheet>"#;
 
 #[test]
-fn xlsx_extracts_color_scales_text_rules_and_warns_on_extension_rules() {
+fn xlsx_extracts_color_scales_text_rules_and_extension_rules() {
     let root = TempRoot::new("rich-conditional");
     let output = root.output();
     let workbook = workbook_xml(r#"<sheet name="Format" sheetId="1" r:id="rId1"/>"#);
@@ -413,7 +429,7 @@ fn xlsx_extracts_color_scales_text_rules_and_warns_on_extension_rules() {
     .unwrap();
     let conditional: serde_json::Value = serde_json::from_str(&conditional_text).unwrap();
     let rules = conditional["rules"].as_array().unwrap();
-    assert_eq!(rules.len(), 3);
+    assert_eq!(rules.len(), 5);
     assert_eq!(rules[0]["type"], "colorScale");
     assert_eq!(rules[0]["cfvo"][0]["type"], "min");
     assert_eq!(rules[0]["cfvo"][1]["type"], "percentile");
@@ -428,16 +444,38 @@ fn xlsx_extracts_color_scales_text_rules_and_warns_on_extension_rules() {
     assert_eq!(rules[2]["show_value"], false);
     assert_eq!(rules[2]["reverse"], true);
     assert_eq!(rules[2]["cfvo"][2]["value"], "67");
+    assert_eq!(rules[3]["sqref"], "E1:E3");
+    assert_eq!(rules[3]["type"], "expression");
+    assert_eq!(rules[3]["priority"], 4);
+    assert_eq!(rules[3]["formulas"][0], "AND(A1>0,A1<100)");
+    assert!(!rules[3]["style"].is_null());
+    assert_eq!(rules[4]["sqref"], "F1:F3");
+    assert_eq!(rules[4]["type"], "dataBar");
+    assert_eq!(rules[4]["cfvo"][0]["type"], "autoMin");
+    assert_eq!(rules[4]["cfvo"][1]["type"], "autoMax");
+    assert_eq!(rules[4]["colors"][0], "FF638EC6");
+    assert_eq!(rules[4]["show_value"], false);
+    assert_eq!(rules[4]["min_length"], 0);
+    assert_eq!(rules[4]["max_length"], 90);
+
+    let validation_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/data_validations.json")).unwrap();
+    let validations: serde_json::Value = serde_json::from_str(&validation_text).unwrap();
+    let validation = &validations["validations"][0];
+    assert_eq!(validation["sheet"], "Format");
+    assert_eq!(validation["sqref"], "C1");
+    assert_eq!(validation["type"], "list");
+    assert_eq!(validation["formula1"], "Sheet1!$A$1:$A$2");
 
     let manifest = read_manifest(&outcome.package_dir);
-    assert_eq!(manifest.status, Status::Partial);
+    assert_eq!(manifest.status, Status::Success);
     let codes: Vec<&str> = manifest
         .warnings
         .iter()
         .map(|warning| warning.code.as_str())
         .collect();
     assert!(!codes.contains(&"CONDITIONAL_FORMATTING_NOT_EXTRACTED"));
-    assert!(codes.contains(&"DATA_VALIDATION_NOT_EXTRACTED"));
+    assert!(!codes.contains(&"DATA_VALIDATION_NOT_EXTRACTED"));
 }
 
 #[test]

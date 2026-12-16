@@ -166,8 +166,6 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         })?;
 
         let parsed = parse_sheet(&xml, &shared, formats, workbook.date1904)?;
-        findings.conditional |= parsed.has_conditional_extension;
-        findings.validation |= parsed.has_validation_extension;
         findings.shared_formula |= parsed.shared_formula;
         findings.limit |= parsed.limit_reached;
         findings.unapplied_formats += parsed.unapplied_formats;
@@ -683,8 +681,6 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
 
 #[derive(Default)]
 struct Findings {
-    conditional: bool,
-    validation: bool,
     pivots: usize,
     shared_formula: bool,
     comments: usize,
@@ -713,18 +709,6 @@ impl Findings {
             warnings.push(warning(
                 "CHART_CACHE_TRUNCATED",
                 "A chart had more cached points than the limit; later points were left out.",
-            ));
-        }
-        if self.conditional {
-            warnings.push(warning(
-                "CONDITIONAL_FORMATTING_NOT_EXTRACTED",
-                "Conditional formatting rules in an unsupported workbook extension were not extracted.",
-            ));
-        }
-        if self.validation {
-            warnings.push(warning(
-                "DATA_VALIDATION_NOT_EXTRACTED",
-                "Data validation rules in an unsupported workbook extension were not extracted.",
             ));
         }
         if self.pivots > 0 {
@@ -872,8 +856,6 @@ struct ParsedSheet {
     auto_filter: Option<String>,
     conditional_rules: Vec<ConditionalRule>,
     data_validations: Vec<DataValidation>,
-    has_conditional_extension: bool,
-    has_validation_extension: bool,
     pivot_parts: Vec<String>,
     shared_formula: bool,
     limit_reached: bool,
@@ -1102,8 +1084,6 @@ fn parse_sheet(
         auto_filter: None,
         conditional_rules: Vec::new(),
         data_validations: Vec::new(),
-        has_conditional_extension: false,
-        has_validation_extension: false,
         pivot_parts: Vec::new(),
         shared_formula: false,
         limit_reached: false,
@@ -1120,6 +1100,9 @@ fn parse_sheet(
     let mut validation: Option<DataValidation> = None;
     let mut validation_field: Option<&'static str> = None;
     let mut ext_depth = 0u32;
+    let mut ext_cf_start: Option<usize> = None;
+    let mut ext_cf_sqref: Option<String> = None;
+    let mut ext_sqref_buffer: Option<String> = None;
 
     loop {
         match reader.read_event() {
@@ -1128,10 +1111,56 @@ fn parse_sheet(
                 if name == "extLst" {
                     ext_depth += 1;
                 } else if ext_depth > 0 {
-                    if name == "conditionalFormatting" {
-                        parsed.has_conditional_extension = true;
-                    } else if name == "dataValidation" {
-                        parsed.has_validation_extension = true;
+                    match name.as_str() {
+                        "conditionalFormatting" => {
+                            ext_cf_start = Some(parsed.conditional_rules.len());
+                            ext_cf_sqref = attr(&event, "sqref");
+                            ext_sqref_buffer = None;
+                        }
+                        "cfRule" => {
+                            cf_formula = None;
+                            cf_rule = Some(ConditionalRule::from_event(
+                                &event,
+                                ext_cf_sqref.as_deref().unwrap_or(""),
+                            ));
+                        }
+                        "f" => {
+                            if cf_rule.is_some() {
+                                cf_formula = Some(String::new());
+                            }
+                        }
+                        "cfvo" => {
+                            if let Some(rule) = cf_rule.as_mut() {
+                                rule.cf_values.push(CfValue {
+                                    kind: attr(&event, "type").unwrap_or_default(),
+                                    value: attr(&event, "val"),
+                                });
+                            }
+                        }
+                        "color" | "fillColor" | "negativeFillColor" | "borderColor" => {
+                            if let Some(rule) = cf_rule.as_mut()
+                                && let Some(color) = event_color(&event)
+                            {
+                                rule.colors.push(color);
+                            }
+                        }
+                        "iconSet" | "dataBar" => {
+                            if let Some(rule) = cf_rule.as_mut() {
+                                update_cf_container(rule, &event, &name);
+                            }
+                        }
+                        "sqref" => ext_sqref_buffer = Some(String::new()),
+                        "dataValidation" => {
+                            validation = Some(DataValidation::from_event(&event));
+                            validation_field = None;
+                        }
+                        "formula1" if validation.is_some() => {
+                            validation_field = Some("formula1");
+                        }
+                        "formula2" if validation.is_some() => {
+                            validation_field = Some("formula2");
+                        }
+                        _ => {}
                     }
                 } else {
                     match name.as_str() {
@@ -1218,10 +1247,39 @@ fn parse_sheet(
                 if name == "extLst" {
                     // An empty extLst has no extension rules.
                 } else if ext_depth > 0 {
-                    if name == "conditionalFormatting" {
-                        parsed.has_conditional_extension = true;
-                    } else if name == "dataValidation" {
-                        parsed.has_validation_extension = true;
+                    match name.as_str() {
+                        "cfRule" => {
+                            parsed.conditional_rules.push(ConditionalRule::from_event(
+                                &event,
+                                ext_cf_sqref.as_deref().unwrap_or(""),
+                            ));
+                        }
+                        "cfvo" => {
+                            if let Some(rule) = cf_rule.as_mut() {
+                                rule.cf_values.push(CfValue {
+                                    kind: attr(&event, "type").unwrap_or_default(),
+                                    value: attr(&event, "val"),
+                                });
+                            }
+                        }
+                        "color" | "fillColor" | "negativeFillColor" | "borderColor" => {
+                            if let Some(rule) = cf_rule.as_mut()
+                                && let Some(color) = event_color(&event)
+                            {
+                                rule.colors.push(color);
+                            }
+                        }
+                        "iconSet" | "dataBar" => {
+                            if let Some(rule) = cf_rule.as_mut() {
+                                update_cf_container(rule, &event, &name);
+                            }
+                        }
+                        "dataValidation" => {
+                            parsed
+                                .data_validations
+                                .push(DataValidation::from_event(&event));
+                        }
+                        _ => {}
                     }
                 } else {
                     match name.as_str() {
@@ -1306,6 +1364,9 @@ fn parse_sheet(
                 let text = event
                     .unescape()
                     .map_err(|error| invalid_xlsx(&error.to_string()))?;
+                if let Some(buffer) = ext_sqref_buffer.as_mut() {
+                    buffer.push_str(&text);
+                }
                 if let Some(buffer) = cf_formula.as_mut() {
                     buffer.push_str(&text);
                 }
@@ -1336,6 +1397,9 @@ fn parse_sheet(
             }
             Ok(Event::CData(event)) => {
                 let text = String::from_utf8_lossy(&event);
+                if let Some(buffer) = ext_sqref_buffer.as_mut() {
+                    buffer.push_str(&text);
+                }
                 if let Some(buffer) = cf_formula.as_mut() {
                     buffer.push_str(&text);
                 }
@@ -1368,7 +1432,54 @@ fn parse_sheet(
                 let name = end_name(&event);
                 if name == "extLst" {
                     ext_depth = ext_depth.saturating_sub(1);
-                } else if ext_depth == 0 {
+                } else if ext_depth > 0 {
+                    match name.as_str() {
+                        "sqref" => {
+                            if let Some(buffer) = ext_sqref_buffer.take() {
+                                let value = buffer.trim().to_string();
+                                if !value.is_empty() {
+                                    ext_cf_sqref = Some(value);
+                                }
+                            }
+                        }
+                        "f" => {
+                            if let Some(text) = cf_formula.take()
+                                && let Some(rule) = cf_rule.as_mut()
+                            {
+                                rule.formulas.push(text);
+                            }
+                        }
+                        "cfRule" => {
+                            if let Some(rule) = cf_rule.take() {
+                                parsed.conditional_rules.push(rule);
+                            }
+                        }
+                        "formula1" | "formula2" if validation.is_some() => {
+                            validation_field = None;
+                        }
+                        "dataValidation" => {
+                            if let Some(rule) = validation.take() {
+                                parsed.data_validations.push(rule);
+                            }
+                        }
+                        "conditionalFormatting" => {
+                            if let Some(sqref) = ext_cf_sqref.take() {
+                                if let Some(start) = ext_cf_start.take() {
+                                    for rule in &mut parsed.conditional_rules[start..] {
+                                        rule.sqref = sqref.clone();
+                                    }
+                                }
+                            } else {
+                                ext_cf_start = None;
+                            }
+                            ext_sqref_buffer = None;
+                            if let Some(rule) = cf_rule.take() {
+                                parsed.conditional_rules.push(rule);
+                            }
+                        }
+                        _ => {}
+                    }
+                } else {
                     match name.as_str() {
                         "v" => in_value = false,
                         "f" => in_formula = false,
