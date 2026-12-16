@@ -74,8 +74,14 @@ setiap paket.
 - Aturan conditional formatting atau data validation di dalam `extLst` (format
   ekstensi Excel) belum diekstrak dan tetap memberi peringatan
   `CONDITIONAL_FORMATTING_NOT_EXTRACTED` atau `DATA_VALIDATION_NOT_EXTRACTED`.
-- Pivot table belum diekstrak dan tetap memberi peringatan
-  `PIVOT_NOT_EXTRACTED`.
+- Pivot table diekstrak ke `metadata/pivot_tables.json` dan
+  `metadata/workbook.json` per sheet. Isinya nama, `cache_id`, lokasi, field
+  baris/kolom/filter/nilai, pivot field beserta item, gaya, dan metadata cache
+  (tipe sumber, sheet/rentang sumber, jumlah record, nama field, dan shared
+  item). Cache record mentah tidak disalin.
+- Pivot table yang tidak terhubung ke sheet atau part-nya hilang tetap memberi
+  peringatan `PIVOT_NOT_EXTRACTED`. Shared item cache di atas 1000 per field
+  dipotong dan memberi peringatan `PIVOT_CACHE_TRUNCATED`.
 - Sheet tersembunyi tetap diekstrak. Statusnya ditulis sebagai
   `"state": "hidden"` di `metadata/workbook.json`.
 - Angka mengikuti format tampilan Excel, misalnya `"1,200.50"`. Tanggal memakai
@@ -186,3 +192,6 @@ setiap paket.
   icon set, data bar, cfvo, warna, dan gaya dxf) ke
   `metadata/conditional_formatting.json`, serta data validation ke
   `metadata/data_validations.json`. Sebelumnya hanya ada peringatan.
+- XLSX sekarang mengekstrak definisi pivot table dan metadata cache-nya ke
+  `metadata/pivot_tables.json` dan `metadata/workbook.json` per sheet.
+  Sebelumnya hanya ada peringatan.

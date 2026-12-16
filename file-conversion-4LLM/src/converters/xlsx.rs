@@ -18,6 +18,7 @@ const MAX_XML_PART: u64 = 32 * 1024 * 1024;
 const MAX_IMAGE_PART: u64 = 16 * 1024 * 1024;
 const MAX_SHEET_ROWS: u32 = 100_000;
 const MAX_SHEET_COLUMNS: u32 = 512;
+const MAX_PIVOT_SHARED_ITEMS: usize = 1_000;
 
 const BUILTIN_FORMATS: &[&str] = &[
     // 0-8
@@ -103,7 +104,6 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             .iter()
             .filter(|name| name.starts_with("xl/externalLinks/"))
             .count(),
-        pivot: names.iter().any(|name| name.starts_with("xl/pivotTables/")),
         macros: names.iter().any(|name| name == "xl/vbaProject.bin"),
         ..Findings::default()
     };
@@ -114,8 +114,12 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
     let mut comments_json: Vec<Value> = Vec::new();
     let mut conditional_json: Vec<Value> = Vec::new();
     let mut validation_json: Vec<Value> = Vec::new();
+    let mut pivot_json: Vec<Value> = Vec::new();
     let mut extracted_comment_parts: BTreeSet<String> = BTreeSet::new();
     let mut missing_comment_parts = 0usize;
+    let mut extracted_pivot_parts: BTreeSet<String> = BTreeSet::new();
+    let mut missing_pivot_parts = 0usize;
+    let mut pivot_cache_meta: HashMap<String, Value> = HashMap::new();
     let mut image_parts: HashMap<String, String> = HashMap::new();
     let mut chart_parts: HashMap<String, String> = HashMap::new();
     let mut image_entries: Vec<Value> = Vec::new();
@@ -146,7 +150,6 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         let parsed = parse_sheet(&xml, &shared, formats, workbook.date1904)?;
         findings.conditional |= parsed.has_conditional_extension;
         findings.validation |= parsed.has_validation_extension;
-        findings.pivot |= parsed.has_pivot;
         findings.shared_formula |= parsed.shared_formula;
         findings.limit |= parsed.limit_reached;
         findings.unapplied_formats += parsed.unapplied_formats;
@@ -189,6 +192,74 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
                 }
                 None => missing_comment_parts += 1,
             }
+        }
+
+        let mut sheet_pivots: Vec<Value> = Vec::new();
+        let mut pivot_candidates: Vec<String> = Vec::new();
+        let mut seen_pivot_parts: BTreeSet<String> = BTreeSet::new();
+        for rel_id in &parsed.pivot_parts {
+            match sheet_rels.get(rel_id) {
+                Some(rel) if rel.kind.ends_with("/pivotTable") => {
+                    let target = resolve_part(parent_dir(&part), &rel.target);
+                    if seen_pivot_parts.insert(target.clone()) {
+                        pivot_candidates.push(target);
+                    }
+                }
+                _ => missing_pivot_parts += 1,
+            }
+        }
+        let mut extra_pivots: Vec<(String, String)> = sheet_rels
+            .iter()
+            .filter(|(_, rel)| rel.kind.ends_with("/pivotTable"))
+            .map(|(id, rel)| (id.clone(), resolve_part(parent_dir(&part), &rel.target)))
+            .collect();
+        extra_pivots.sort();
+        for (_, target) in extra_pivots {
+            if seen_pivot_parts.insert(target.clone()) {
+                pivot_candidates.push(target);
+            }
+        }
+        for pivot_part in pivot_candidates {
+            if !extracted_pivot_parts.insert(pivot_part.clone()) {
+                continue;
+            }
+            let Some(xml) = part_text(&mut zip, &pivot_part)? else {
+                missing_pivot_parts += 1;
+                continue;
+            };
+            let Some(pivot) = parse_pivot_definition(&xml, &sheet.name, &pivot_part)? else {
+                missing_pivot_parts += 1;
+                continue;
+            };
+            let cache = match find_pivot_cache_part(
+                &mut zip,
+                &pivot_part,
+                pivot.cache_id,
+                &workbook,
+                &workbook_rels,
+            )? {
+                Some(cache_part) => {
+                    if let Some(value) = pivot_cache_meta.get(&cache_part).cloned() {
+                        Some(value)
+                    } else {
+                        match part_text(&mut zip, &cache_part)? {
+                            Some(xml) => match parse_pivot_cache_definition(&xml, &cache_part)? {
+                                Some((value, truncated)) => {
+                                    findings.pivot_cache_truncated |= truncated;
+                                    pivot_cache_meta.insert(cache_part, value.clone());
+                                    Some(value)
+                                }
+                                None => None,
+                            },
+                            None => None,
+                        }
+                    }
+                }
+                None => None,
+            };
+            let entry = pivot.to_json(cache);
+            sheet_pivots.push(entry.clone());
+            pivot_json.push(entry);
         }
 
         let rows = parsed.cells.iter().map(|cell| cell.row + 1).max().unwrap_or(0);
@@ -398,6 +469,7 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             "comments": sheet_comments,
             "conditional_formatting": sheet_conditional,
             "data_validations": sheet_validations,
+            "pivot_tables": sheet_pivots,
         }));
     }
 
@@ -416,6 +488,16 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         .filter(|name| name.starts_with("xl/threadedComments/"))
         .count();
     findings.comments = orphan_comment_parts + threaded_comment_parts + missing_comment_parts;
+    let orphan_pivot_parts = names
+        .iter()
+        .filter(|name| {
+            name.starts_with("xl/pivotTables/")
+                && name.ends_with(".xml")
+                && !name.contains("/_rels/")
+                && !extracted_pivot_parts.contains(*name)
+        })
+        .count();
+    findings.pivots = missing_pivot_parts + orphan_pivot_parts;
 
     let workbook_json = json!({
         "schema_version": 1,
@@ -429,6 +511,7 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         "comment_count": comments_json.len(),
         "conditional_formatting_count": conditional_json.len(),
         "data_validation_count": validation_json.len(),
+        "pivot_table_count": pivot_json.len(),
     });
     let mut workbook_bytes = serde_json::to_vec_pretty(&workbook_json)
         .map_err(|error| invalid_xlsx(&format!("could not build workbook JSON: {error}")))?;
@@ -519,6 +602,25 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         summary.push(format!("Data validations: {count}."));
     }
 
+    if !pivot_json.is_empty() {
+        let count = pivot_json.len();
+        let body = json!({
+            "schema_version": 1,
+            "pivot_tables": pivot_json,
+        });
+        let mut bytes = serde_json::to_vec_pretty(&body)
+            .map_err(|error| invalid_xlsx(&format!("could not build pivot table JSON: {error}")))?;
+        bytes.push(b'\n');
+        converted.files.push(OutputFile {
+            path: "metadata/pivot_tables.json".to_string(),
+            bytes,
+        });
+        converted
+            .artifacts
+            .push(artifact("pivot_tables", "metadata/pivot_tables.json"));
+        summary.push(format!("Pivot tables: {count}."));
+    }
+
     if image_count > 0 {
         summary.push(format!("Images: {image_count}."));
     }
@@ -536,7 +638,7 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
 struct Findings {
     conditional: bool,
     validation: bool,
-    pivot: bool,
+    pivots: usize,
     shared_formula: bool,
     comments: usize,
     external_links: usize,
@@ -548,6 +650,7 @@ struct Findings {
     large_images: usize,
     missing_charts: usize,
     chart_cache_truncated: bool,
+    pivot_cache_truncated: bool,
 }
 
 impl Findings {
@@ -577,10 +680,19 @@ impl Findings {
                 "Data validation rules in an unsupported workbook extension were not extracted.",
             ));
         }
-        if self.pivot {
+        if self.pivots > 0 {
             warnings.push(warning(
                 "PIVOT_NOT_EXTRACTED",
-                "Pivot table definitions were not extracted.",
+                &format!(
+                    "{} pivot table definition(s) could not be extracted.",
+                    self.pivots
+                ),
+            ));
+        }
+        if self.pivot_cache_truncated {
+            warnings.push(warning(
+                "PIVOT_CACHE_TRUNCATED",
+                "A pivot cache had more shared items than the limit; later items were left out.",
             ));
         }
         if self.shared_formula {
@@ -671,12 +783,19 @@ impl Findings {
 struct WorkbookMeta {
     sheets: Vec<SheetRef>,
     date1904: bool,
+    pivot_caches: Vec<PivotCacheRef>,
 }
 
 #[derive(Debug)]
 struct SheetRef {
     name: String,
     state: String,
+    rel_id: String,
+}
+
+#[derive(Debug)]
+struct PivotCacheRef {
+    cache_id: u32,
     rel_id: String,
 }
 
@@ -708,7 +827,7 @@ struct ParsedSheet {
     data_validations: Vec<DataValidation>,
     has_conditional_extension: bool,
     has_validation_extension: bool,
-    has_pivot: bool,
+    pivot_parts: Vec<String>,
     shared_formula: bool,
     limit_reached: bool,
     unapplied_formats: usize,
@@ -938,7 +1057,7 @@ fn parse_sheet(
         data_validations: Vec::new(),
         has_conditional_extension: false,
         has_validation_extension: false,
-        has_pivot: false,
+        pivot_parts: Vec::new(),
         shared_formula: false,
         limit_reached: false,
         unapplied_formats: 0,
@@ -1038,7 +1157,11 @@ fn parse_sheet(
                         "formula2" if validation.is_some() => {
                             validation_field = Some("formula2");
                         }
-                        "pivotTableParts" | "pivotTableDefinition" => parsed.has_pivot = true,
+                        "pivotTablePart" => {
+                            if let Some(rel_id) = attr(&event, "id") {
+                                parsed.pivot_parts.push(rel_id);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -1123,7 +1246,11 @@ fn parse_sheet(
                                 .data_validations
                                 .push(DataValidation::from_event(&event));
                         }
-                        "pivotTableParts" | "pivotTableDefinition" => parsed.has_pivot = true,
+                        "pivotTablePart" => {
+                            if let Some(rel_id) = attr(&event, "id") {
+                                parsed.pivot_parts.push(rel_id);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -1455,6 +1582,314 @@ fn parse_comments(xml: &str) -> Result<Vec<SheetComment>, ConvertError> {
     Ok(result)
 }
 
+struct ParsedPivotTable {
+    sheet: String,
+    part: String,
+    name: Option<String>,
+    cache_id: Option<u32>,
+    data_caption: Option<String>,
+    use_auto_formatting: Option<bool>,
+    item_print_titles: Option<bool>,
+    outline: Option<bool>,
+    outline_data: Option<bool>,
+    multiple_field_filters: Option<bool>,
+    compact: Option<bool>,
+    compact_data: Option<bool>,
+    row_grand_totals: Option<bool>,
+    col_grand_totals: Option<bool>,
+    location: Option<Value>,
+    pivot_fields: Vec<Value>,
+    row_fields: Vec<u32>,
+    col_fields: Vec<u32>,
+    page_fields: Vec<Value>,
+    data_fields: Vec<Value>,
+    style: Option<Value>,
+}
+
+impl ParsedPivotTable {
+    fn to_json(&self, cache: Option<Value>) -> Value {
+        json!({
+            "sheet": self.sheet.as_str(),
+            "part": self.part.as_str(),
+            "name": self.name.as_deref(),
+            "cache_id": self.cache_id,
+            "location": self.location,
+            "data_caption": self.data_caption.as_deref(),
+            "use_auto_formatting": self.use_auto_formatting,
+            "item_print_titles": self.item_print_titles,
+            "outline": self.outline,
+            "outline_data": self.outline_data,
+            "multiple_field_filters": self.multiple_field_filters,
+            "compact": self.compact,
+            "compact_data": self.compact_data,
+            "row_grand_totals": self.row_grand_totals,
+            "col_grand_totals": self.col_grand_totals,
+            "pivot_fields": self.pivot_fields.as_slice(),
+            "row_fields": self.row_fields.as_slice(),
+            "col_fields": self.col_fields.as_slice(),
+            "page_fields": self.page_fields.as_slice(),
+            "data_fields": self.data_fields.as_slice(),
+            "style": self.style,
+            "cache": cache,
+        })
+    }
+}
+
+fn parse_pivot_definition(
+    xml: &str,
+    sheet: &str,
+    part: &str,
+) -> Result<Option<ParsedPivotTable>, ConvertError> {
+    let root = xmltree::parse(xml)
+        .map_err(|error| invalid_xlsx(&format!("pivot table XML is not valid: {error}")))?;
+    let Some(definition) = root.child("pivotTableDefinition") else {
+        return Ok(None);
+    };
+    let location = definition.child("location").map(|location| {
+        json!({
+            "ref": location.attr("ref"),
+            "first_header_row": element_u32(location, "firstHeaderRow"),
+            "first_data_row": element_u32(location, "firstDataRow"),
+            "first_data_col": element_u32(location, "firstDataCol"),
+            "row_page_count": element_u32(location, "rowPageCount"),
+            "col_page_count": element_u32(location, "colPageCount"),
+        })
+    });
+    let mut pivot_fields = Vec::new();
+    if let Some(fields) = definition.child("pivotFields") {
+        for field in fields.children_named("pivotField") {
+            let mut items = Vec::new();
+            if let Some(item_list) = field.child("items") {
+                for item in item_list.children_named("item") {
+                    items.push(json!({
+                        "index": element_u32(item, "x"),
+                        "type": item.attr("t"),
+                        "hidden": element_bool(item, "h"),
+                        "calculated": element_bool(item, "c"),
+                        "show_detail": element_bool(item, "sd"),
+                    }));
+                }
+            }
+            pivot_fields.push(json!({
+                "name": field.attr("name"),
+                "axis": field.attr("axis"),
+                "data_field": element_bool(field, "dataField").unwrap_or(false),
+                "show_all": element_bool(field, "showAll"),
+                "sort_type": field.attr("sortType"),
+                "include_new_items_in_filter": element_bool(field, "includeNewItemsInFilter"),
+                "items": items,
+            }));
+        }
+    }
+    let row_fields = pivot_field_indexes(definition, "rowFields");
+    let col_fields = pivot_field_indexes(definition, "colFields");
+    let mut page_fields = Vec::new();
+    if let Some(fields) = definition.child("pageFields") {
+        for field in fields.children_named("pageField") {
+            page_fields.push(json!({
+                "field": element_u32(field, "fld"),
+                "item": element_u32(field, "item"),
+                "hierarchy": element_i32(field, "hier"),
+            }));
+        }
+    }
+    let mut data_fields = Vec::new();
+    if let Some(fields) = definition.child("dataFields") {
+        for field in fields.children_named("dataField") {
+            data_fields.push(json!({
+                "name": field.attr("name"),
+                "field": element_u32(field, "fld"),
+                "subtotal": field.attr("subtotal"),
+                "show_data_as": field.attr("showDataAs"),
+                "base_field": element_u32(field, "baseField"),
+                "base_item": element_u32(field, "baseItem"),
+                "number_format_id": element_u32(field, "numFmtId"),
+            }));
+        }
+    }
+    let style = definition.child("pivotTableStyleInfo").map(|style| {
+        json!({
+            "name": style.attr("name"),
+            "show_row_headers": element_bool(style, "showRowHeaders"),
+            "show_col_headers": element_bool(style, "showColHeaders"),
+            "show_row_stripes": element_bool(style, "showRowStripes"),
+            "show_col_stripes": element_bool(style, "showColStripes"),
+            "show_last_column": element_bool(style, "showLastColumn"),
+        })
+    });
+    Ok(Some(ParsedPivotTable {
+        sheet: sheet.to_string(),
+        part: part.to_string(),
+        name: definition.attr("name").map(str::to_string),
+        cache_id: element_u32(definition, "cacheId"),
+        data_caption: definition.attr("dataCaption").map(str::to_string),
+        use_auto_formatting: element_bool(definition, "useAutoFormatting"),
+        item_print_titles: element_bool(definition, "itemPrintTitles"),
+        outline: element_bool(definition, "outline"),
+        outline_data: element_bool(definition, "outlineData"),
+        multiple_field_filters: element_bool(definition, "multipleFieldFilters"),
+        compact: element_bool(definition, "compact"),
+        compact_data: element_bool(definition, "compactData"),
+        row_grand_totals: element_bool(definition, "rowGrandTotals"),
+        col_grand_totals: element_bool(definition, "colGrandTotals"),
+        location,
+        pivot_fields,
+        row_fields,
+        col_fields,
+        page_fields,
+        data_fields,
+        style,
+    }))
+}
+
+fn pivot_field_indexes(parent: &xmltree::Element, container: &str) -> Vec<u32> {
+    parent
+        .child(container)
+        .map(|fields| {
+            fields
+                .children_named("field")
+                .filter_map(|field| element_u32(field, "x"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn element_u32(element: &xmltree::Element, name: &str) -> Option<u32> {
+    element.attr(name)?.trim().parse().ok()
+}
+
+fn element_i32(element: &xmltree::Element, name: &str) -> Option<i32> {
+    element.attr(name)?.trim().parse().ok()
+}
+
+fn element_bool(element: &xmltree::Element, name: &str) -> Option<bool> {
+    let value = element.attr(name)?;
+    Some(value == "1" || value.eq_ignore_ascii_case("true"))
+}
+
+fn parse_pivot_cache_definition(
+    xml: &str,
+    part: &str,
+) -> Result<Option<(Value, bool)>, ConvertError> {
+    let root = xmltree::parse(xml)
+        .map_err(|error| invalid_xlsx(&format!("pivot cache XML is not valid: {error}")))?;
+    let Some(definition) = root.child("pivotCacheDefinition") else {
+        return Ok(None);
+    };
+    let source = definition.child("cacheSource").map(|source| {
+        let worksheet = source.child("worksheetSource");
+        json!({
+            "type": source.attr("type"),
+            "sheet": worksheet.and_then(|worksheet| worksheet.attr("sheet")),
+            "ref": worksheet.and_then(|worksheet| worksheet.attr("ref")),
+            "name": worksheet.and_then(|worksheet| worksheet.attr("name")),
+        })
+    });
+    let mut fields = Vec::new();
+    let mut truncated = false;
+    if let Some(cache_fields) = definition.child("cacheFields") {
+        for field in cache_fields.children_named("cacheField") {
+            let mut shared_items: Vec<Value> = Vec::new();
+            let mut observed = 0u32;
+            let mut shared_truncated = false;
+            let shared = field.child("sharedItems");
+            if let Some(shared) = shared {
+                for node in &shared.children {
+                    let xmltree::Node::Element(item) = node else {
+                        continue;
+                    };
+                    if !matches!(
+                        item.name.as_str(),
+                        "s" | "n" | "b" | "d" | "e" | "m"
+                    ) {
+                        continue;
+                    }
+                    observed = observed.saturating_add(1);
+                    if shared_items.len() >= MAX_PIVOT_SHARED_ITEMS {
+                        shared_truncated = true;
+                        continue;
+                    }
+                    if item.name == "m" {
+                        shared_items.push(Value::Null);
+                    } else {
+                        shared_items.push(Value::String(
+                            item.attr("v").unwrap_or_default().to_string(),
+                        ));
+                    }
+                }
+            }
+            if shared_truncated {
+                truncated = true;
+            }
+            fields.push(json!({
+                "name": field.attr("name"),
+                "number_format_id": element_u32(field, "numFmtId"),
+                "shared_item_count": shared
+                    .and_then(|shared| element_u32(shared, "count"))
+                    .unwrap_or(observed),
+                "shared_items": shared_items,
+                "shared_items_truncated": shared_truncated,
+            }));
+        }
+    }
+    let value = json!({
+        "part": part,
+        "source": source,
+        "record_count": element_u32(definition, "recordCount"),
+        "refreshed_by": definition.attr("refreshedBy"),
+        "refreshed_date": definition
+            .attr("refreshedDateIso")
+            .or_else(|| definition.attr("refreshedDate")),
+        "created_version": definition.attr("createdVersion"),
+        "refreshed_version": definition.attr("refreshedVersion"),
+        "refresh_on_load": element_bool(definition, "refreshOnLoad"),
+        "enable_refresh": element_bool(definition, "enableRefresh"),
+        "save_data": element_bool(definition, "saveData"),
+        "fields": fields,
+    });
+    Ok(Some((value, truncated)))
+}
+
+fn find_pivot_cache_part(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+    pivot_part: &str,
+    cache_id: Option<u32>,
+    workbook: &WorkbookMeta,
+    workbook_rels: &HashMap<String, Relationship>,
+) -> Result<Option<String>, ConvertError> {
+    if let Some(rels_xml) = rels_path(pivot_part)
+        .map(|path| part_text(zip, &path))
+        .transpose()?
+        .flatten()
+    {
+        let rels = parse_relationships(&rels_xml)?;
+        let mut targets: Vec<String> = rels
+            .values()
+            .filter(|rel| rel.kind.ends_with("/pivotCacheDefinition"))
+            .map(|rel| resolve_part(parent_dir(pivot_part), &rel.target))
+            .collect();
+        targets.sort();
+        if let Some(target) = targets.into_iter().next() {
+            return Ok(Some(target));
+        }
+    }
+    if let Some(cache_id) = cache_id {
+        let mut targets: Vec<String> = workbook
+            .pivot_caches
+            .iter()
+            .filter(|cache| cache.cache_id == cache_id)
+            .filter_map(|cache| workbook_rels.get(&cache.rel_id))
+            .filter(|rel| rel.kind.is_empty() || rel.kind.ends_with("/pivotCacheDefinition"))
+            .map(|rel| resolve_part("xl", &rel.target))
+            .collect();
+        targets.sort();
+        if let Some(target) = targets.into_iter().next() {
+            return Ok(Some(target));
+        }
+    }
+    Ok(None)
+}
+
 struct SharedFormula {
     row: u32,
     col: u32,
@@ -1647,28 +2082,37 @@ fn parse_workbook(xml: &str) -> Result<WorkbookMeta, ConvertError> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(true);
     let mut meta = WorkbookMeta::default();
+    let mut in_pivot_caches = false;
 
     loop {
         match reader.read_event() {
-            Ok(Event::Start(event)) | Ok(Event::Empty(event)) => match local_name(&event).as_str() {
-                "sheet" => {
-                    let name = attr(&event, "name").unwrap_or_default();
-                    if !name.is_empty() {
-                        meta.sheets.push(SheetRef {
-                            name,
-                            state: attr(&event, "state")
-                                .unwrap_or_else(|| "visible".to_string()),
-                            rel_id: attr(&event, "id").unwrap_or_default(),
-                        });
-                    }
+            Ok(Event::Start(event)) => {
+                let name = local_name(&event);
+                if name == "pivotCaches" {
+                    in_pivot_caches = true;
+                } else if name == "pivotCache" && in_pivot_caches {
+                    read_pivot_cache_ref(&event, &mut meta);
+                } else if name == "sheet" {
+                    read_sheet_ref(&event, &mut meta);
+                } else if name == "workbookPr" {
+                    read_workbook_pr(&event, &mut meta);
                 }
-                "workbookPr" => {
-                    meta.date1904 = attr(&event, "date1904")
-                        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
-                        .unwrap_or(false);
+            }
+            Ok(Event::Empty(event)) => {
+                let name = local_name(&event);
+                if name == "pivotCache" && in_pivot_caches {
+                    read_pivot_cache_ref(&event, &mut meta);
+                } else if name == "sheet" {
+                    read_sheet_ref(&event, &mut meta);
+                } else if name == "workbookPr" {
+                    read_workbook_pr(&event, &mut meta);
                 }
-                _ => {}
-            },
+            }
+            Ok(Event::End(event)) => {
+                if end_name(&event) == "pivotCaches" {
+                    in_pivot_caches = false;
+                }
+            }
             Ok(Event::Eof) => break,
             Ok(_) => {}
             Err(error) => return Err(invalid_xlsx(&error.to_string())),
@@ -1679,6 +2123,32 @@ fn parse_workbook(xml: &str) -> Result<WorkbookMeta, ConvertError> {
         return Err(invalid_xlsx("the workbook has no worksheets"));
     }
     Ok(meta)
+}
+
+fn read_sheet_ref(event: &BytesStart<'_>, meta: &mut WorkbookMeta) {
+    let name = attr(event, "name").unwrap_or_default();
+    if !name.is_empty() {
+        meta.sheets.push(SheetRef {
+            name,
+            state: attr(event, "state").unwrap_or_else(|| "visible".to_string()),
+            rel_id: attr(event, "id").unwrap_or_default(),
+        });
+    }
+}
+
+fn read_workbook_pr(event: &BytesStart<'_>, meta: &mut WorkbookMeta) {
+    meta.date1904 = attr(event, "date1904")
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+}
+
+fn read_pivot_cache_ref(event: &BytesStart<'_>, meta: &mut WorkbookMeta) {
+    if let (Some(cache_id), Some(rel_id)) = (
+        attr(event, "cacheId").and_then(|value| value.parse::<u32>().ok()),
+        attr(event, "id"),
+    ) {
+        meta.pivot_caches.push(PivotCacheRef { cache_id, rel_id });
+    }
 }
 
 struct Relationship {

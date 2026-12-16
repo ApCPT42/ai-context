@@ -684,6 +684,246 @@ fn xlsx_extracts_legacy_cell_comments() {
     );
 }
 
+const PIVOT_DATA_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>KODE</t></is></c><c r="B1" t="inlineStr"><is><t>PREMI</t></is></c></row>
+<row r="2"><c r="A2" t="inlineStr"><is><t>A</t></is></c><c r="B2"><v>10</v></c></row>
+<row r="3"><c r="A3" t="inlineStr"><is><t>B</t></is></c><c r="B3"><v>20</v></c></row>
+</sheetData>
+</worksheet>"#;
+
+const PIVOT_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>Ringkasan</t></is></c></row>
+</sheetData>
+<pivotTableParts count="1"><pivotTablePart r:id="rId1"/></pivotTableParts>
+</worksheet>"#;
+
+const PIVOT_SHEET_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotTable" Target="../pivotTables/pivotTable1.xml"/>
+</Relationships>"#;
+
+const PIVOT_TABLE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<pivotTableDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" name="PivotPremi" cacheId="7" dataCaption="Values" useAutoFormatting="1" itemPrintTitles="0" outline="1" outlineData="1" multipleFieldFilters="0" compactData="1" rowGrandTotals="0" colGrandTotals="1">
+<location ref="E3:G7" firstHeaderRow="1" firstDataRow="1" firstDataCol="1" rowPageCount="1" colPageCount="0"/>
+<pivotFields count="2">
+<pivotField name="KODE" axis="axisRow" showAll="0" sortType="ascending" includeNewItemsInFilter="1"><items count="3"><item x="0"/><item x="1"/><item t="default"/></items></pivotField>
+<pivotField name="PREMI" dataField="1" showAll="0"><items count="1"><item x="0"/></items></pivotField>
+</pivotFields>
+<rowFields count="1"><field x="0"/></rowFields>
+<colFields count="0"/>
+<pageFields count="1"><pageField fld="0" item="1" hier="-1"/></pageFields>
+<dataFields count="1"><dataField name="Sum of PREMI" fld="1" subtotal="sum" showDataAs="normal" baseField="0" baseItem="0" numFmtId="4"/></dataFields>
+<pivotTableStyleInfo name="PivotStyleLight16" showRowHeaders="1" showColHeaders="1" showRowStripes="0" showColStripes="1" showLastColumn="1"/>
+</pivotTableDefinition>"#;
+
+const PIVOT_TABLE_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="../pivotCache/pivotCacheDefinition1.xml"/>
+</Relationships>"#;
+
+const PIVOT_CACHE: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<pivotCacheDefinition xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" refreshedBy="Ana" refreshedDate="46000.5" refreshedDateIso="2025-12-01T12:00:00Z" createdVersion="6" refreshedVersion="6" recordCount="3" refreshOnLoad="1">
+<cacheSource type="worksheet"><worksheetSource ref="A1:B3" sheet="Data"/></cacheSource>
+<cacheFields count="2">
+<cacheField name="KODE" numFmtId="0"><sharedItems count="2"><s v="A"/><s v="B"/></sharedItems></cacheField>
+<cacheField name="PREMI" numFmtId="0"><sharedItems count="3"><n v="10"/><n v="20"/><m/></sharedItems></cacheField>
+</cacheFields>
+</pivotCacheDefinition>"#;
+
+fn pivot_workbook(include_table_rels: bool) -> Vec<u8> {
+    let workbook = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<workbookPr date1904="0"/>
+<sheets><sheet name="Data" sheetId="1" r:id="rId1"/><sheet name="Ringkasan" sheetId="2" r:id="rId2"/></sheets>
+<pivotCaches><pivotCache cacheId="7" r:id="rId92"/></pivotCaches>
+</workbook>"#
+    );
+    let rels = workbook_rels(2).replace(
+        "</Relationships>",
+        r#"<Relationship Id="rId92" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/pivotCacheDefinition" Target="pivotCache/pivotCacheDefinition1.xml"/></Relationships>"#,
+    );
+    let mut parts: Vec<(&str, &[u8])> = vec![
+        ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", PIVOT_DATA_SHEET.as_bytes()),
+        ("xl/worksheets/sheet2.xml", PIVOT_SHEET.as_bytes()),
+        (
+            "xl/worksheets/_rels/sheet2.xml.rels",
+            PIVOT_SHEET_RELS.as_bytes(),
+        ),
+        ("xl/pivotTables/pivotTable1.xml", PIVOT_TABLE.as_bytes()),
+        (
+            "xl/pivotCache/pivotCacheDefinition1.xml",
+            PIVOT_CACHE.as_bytes(),
+        ),
+    ];
+    if include_table_rels {
+        parts.push((
+            "xl/pivotTables/_rels/pivotTable1.xml.rels",
+            PIVOT_TABLE_RELS.as_bytes(),
+        ));
+    }
+    xlsx(&parts)
+}
+
+#[test]
+fn xlsx_extracts_pivot_table_definition_and_cache_metadata() {
+    let root = TempRoot::new("pivot");
+    let output = root.output();
+    let bytes = pivot_workbook(true);
+    let source = root.file("pivot.xlsx", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xlsx-pivot",
+    ))
+    .unwrap();
+
+    let pivot_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/pivot_tables.json")).unwrap();
+    let pivot_file: serde_json::Value = serde_json::from_str(&pivot_text).unwrap();
+    let pivot = &pivot_file["pivot_tables"][0];
+    assert_eq!(pivot["sheet"], "Ringkasan");
+    assert_eq!(pivot["part"], "xl/pivotTables/pivotTable1.xml");
+    assert_eq!(pivot["name"], "PivotPremi");
+    assert_eq!(pivot["cache_id"], 7);
+    assert_eq!(pivot["data_caption"], "Values");
+    assert_eq!(pivot["use_auto_formatting"], true);
+    assert_eq!(pivot["item_print_titles"], false);
+    assert_eq!(pivot["row_grand_totals"], false);
+    assert_eq!(pivot["col_grand_totals"], true);
+    assert_eq!(pivot["location"]["ref"], "E3:G7");
+    assert_eq!(pivot["location"]["first_header_row"], 1);
+    assert_eq!(pivot["location"]["first_data_col"], 1);
+    assert_eq!(pivot["location"]["col_page_count"], 0);
+
+    let fields = pivot["pivot_fields"].as_array().unwrap();
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0]["name"], "KODE");
+    assert_eq!(fields[0]["axis"], "axisRow");
+    assert_eq!(fields[0]["show_all"], false);
+    assert_eq!(fields[0]["sort_type"], "ascending");
+    assert_eq!(fields[0]["include_new_items_in_filter"], true);
+    assert_eq!(fields[0]["items"][1]["index"], 1);
+    assert_eq!(fields[0]["items"][2]["type"], "default");
+    assert_eq!(fields[1]["data_field"], true);
+    assert_eq!(pivot["row_fields"][0], 0);
+    assert!(pivot["col_fields"].as_array().unwrap().is_empty());
+    assert_eq!(pivot["page_fields"][0]["field"], 0);
+    assert_eq!(pivot["page_fields"][0]["item"], 1);
+    assert_eq!(pivot["page_fields"][0]["hierarchy"], -1);
+    assert_eq!(pivot["data_fields"][0]["name"], "Sum of PREMI");
+    assert_eq!(pivot["data_fields"][0]["field"], 1);
+    assert_eq!(pivot["data_fields"][0]["subtotal"], "sum");
+    assert_eq!(pivot["data_fields"][0]["number_format_id"], 4);
+    assert_eq!(pivot["style"]["name"], "PivotStyleLight16");
+    assert_eq!(pivot["style"]["show_col_stripes"], true);
+
+    let cache = &pivot["cache"];
+    assert_eq!(cache["part"], "xl/pivotCache/pivotCacheDefinition1.xml");
+    assert_eq!(cache["source"]["type"], "worksheet");
+    assert_eq!(cache["source"]["sheet"], "Data");
+    assert_eq!(cache["source"]["ref"], "A1:B3");
+    assert_eq!(cache["record_count"], 3);
+    assert_eq!(cache["refreshed_by"], "Ana");
+    assert_eq!(cache["refreshed_date"], "2025-12-01T12:00:00Z");
+    assert_eq!(cache["refresh_on_load"], true);
+    assert_eq!(cache["fields"][0]["name"], "KODE");
+    assert_eq!(cache["fields"][0]["shared_item_count"], 2);
+    assert_eq!(cache["fields"][0]["shared_items"][1], "B");
+    assert_eq!(cache["fields"][1]["shared_items"][1], "20");
+    assert!(cache["fields"][1]["shared_items"][2].is_null());
+
+    let workbook_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/workbook.json")).unwrap();
+    let workbook: serde_json::Value = serde_json::from_str(&workbook_text).unwrap();
+    assert_eq!(workbook["pivot_table_count"], 1);
+    assert_eq!(workbook["sheets"][1]["pivot_tables"][0]["name"], "PivotPremi");
+    assert!(
+        outcome
+            .manifest
+            .artifacts
+            .iter()
+            .any(|artifact| artifact.kind == "pivot_tables"
+                && artifact.path == "metadata/pivot_tables.json")
+    );
+    assert_eq!(outcome.manifest.status, Status::Success);
+    assert!(
+        outcome
+            .manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "PIVOT_NOT_EXTRACTED")
+    );
+}
+
+#[test]
+fn xlsx_finds_pivot_cache_through_workbook_relationship() {
+    let root = TempRoot::new("pivot-cache-fallback");
+    let output = root.output();
+    let source = root.file("pivot-fallback.xlsx", &pivot_workbook(false));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xlsx-pivot-fallback",
+    ))
+    .unwrap();
+
+    let pivot_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/pivot_tables.json")).unwrap();
+    let pivot_file: serde_json::Value = serde_json::from_str(&pivot_text).unwrap();
+    assert_eq!(
+        pivot_file["pivot_tables"][0]["cache"]["part"],
+        "xl/pivotCache/pivotCacheDefinition1.xml"
+    );
+    assert_eq!(pivot_file["pivot_tables"][0]["cache"]["record_count"], 3);
+}
+
+#[test]
+fn xlsx_warns_when_a_pivot_definition_part_is_missing() {
+    let root = TempRoot::new("pivot-missing");
+    let output = root.output();
+    let workbook = workbook_xml(r#"<sheet name="Ringkasan" sheetId="1" r:id="rId1"/>"#);
+    let rels = workbook_rels(1);
+    let bytes = xlsx(&[
+        ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", PIVOT_SHEET.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", PIVOT_SHEET_RELS.as_bytes()),
+    ]);
+    let source = root.file("pivot-missing.xlsx", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xlsx-pivot-missing",
+    ))
+    .unwrap();
+
+    assert_eq!(outcome.manifest.status, Status::Partial);
+    assert!(
+        outcome
+            .manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "PIVOT_NOT_EXTRACTED")
+    );
+    let workbook_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/workbook.json")).unwrap();
+    let workbook: serde_json::Value = serde_json::from_str(&workbook_text).unwrap();
+    assert_eq!(workbook["pivot_table_count"], 0);
+    assert!(!outcome.package_dir.join("metadata/pivot_tables.json").exists());
+}
+
 #[test]
 fn xlsx_without_a_workbook_part_is_rejected() {
     let root = TempRoot::new("not-xlsx");
