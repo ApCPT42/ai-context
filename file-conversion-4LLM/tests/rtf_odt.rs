@@ -324,6 +324,70 @@ fn real_odt_headers_and_footers_are_extracted() {
 }
 
 #[test]
+fn rtf_headers_and_footers_are_extracted() {
+    let root = TempRoot::new("rtf-header-footer");
+    let output = root.output();
+    let rtf = br"{\rtf1\ansi Isi utama\par{\header\pard\plain Header RTF\par}{\headerr\pard\plain Header RTF\par}{\footer\pard\plain\pard\intbl Kiri\cell Kanan\cell\row\pard Footer RTF\par}}";
+    let source = root.file("berheader.rtf", rtf);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-rtf-header-footer",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        content,
+        "Isi utama\n\n## Header\n\nHeader RTF\n\n## Footer\n\n| Kiri | Kanan |\n| --- | --- |\n\nFooter RTF\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(
+        readme.contains("Headers extracted: 1, footers extracted: 1."),
+        "{readme}"
+    );
+}
+
+#[test]
+fn real_rtf_headers_and_footers_are_extracted() {
+    let root = TempRoot::new("real-rtf-header-footer");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("header_footer.rtf");
+    let source = root.file("header-footer.rtf", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-rtf-header-footer",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Isi utama dokumen."), "{content}");
+    assert!(
+        content.contains("## Header\n\nHeader RTF Nyata"),
+        "{content}"
+    );
+    assert!(
+        content.contains("## Footer\n\nFooter RTF Nyata"),
+        "{content}"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(
+        readme.contains("Headers extracted: 1, footers extracted: 1."),
+        "{readme}"
+    );
+}
+
+#[test]
 fn rtf_tables_become_markdown() {
     let root = TempRoot::new("rtf-table");
     let output = root.output();

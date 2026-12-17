@@ -10,9 +10,9 @@ const MAX_RTF_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 ///
 /// The reader keeps text, paragraph breaks, tabs, headings (`\outlinelevel`),
 /// footnotes/endnotes, annotations/comments, list markers, Unicode escapes,
-/// Markdown tables, and embedded PNG/JPEG pictures. Font tables, styles,
-/// objects, headers, and footers are not extracted; unsupported images,
-/// objects, merged table cells, and legacy lists produce an explicit warning.
+/// Markdown tables, headers/footers, and embedded PNG/JPEG pictures. Font
+/// tables and styles are not extracted; unsupported images, objects, merged
+/// table cells, and legacy lists produce an explicit warning.
 pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     let parsed = Parser::new(bytes).run()?;
 
@@ -71,6 +71,20 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     }
 
     let mut content = parsed.blocks.join("\n\n");
+    if !parsed.headers.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str("## Header\n\n");
+        content.push_str(&parsed.headers.join("\n\n"));
+    }
+    if !parsed.footers.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str("## Footer\n\n");
+        content.push_str(&parsed.footers.join("\n\n"));
+    }
     if !parsed.footnotes.is_empty() {
         if !content.is_empty() {
             content.push_str("\n\n");
@@ -137,6 +151,13 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     if parsed.tables > 0 {
         summary.push(format!("Tables extracted: {}.", parsed.tables));
     }
+    if !parsed.headers.is_empty() || !parsed.footers.is_empty() {
+        summary.push(format!(
+            "Headers extracted: {}, footers extracted: {}.",
+            parsed.headers.len(),
+            parsed.footers.len()
+        ));
+    }
 
     let mut files = vec![OutputFile {
         path: "content.md".to_string(),
@@ -172,7 +193,34 @@ struct Parsed {
     footnotes: Vec<String>,
     endnotes: Vec<String>,
     comments: Vec<String>,
+    headers: Vec<String>,
+    footers: Vec<String>,
     codepage: Option<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HeaderFooterKind {
+    Header,
+    Footer,
+}
+
+struct DestinationState {
+    depth: usize,
+    kind: HeaderFooterKind,
+    saved_current: String,
+    saved_heading: Option<usize>,
+    saved_blocks: Vec<String>,
+    saved_paragraphs: usize,
+    saved_headings: usize,
+    saved_list_items: usize,
+    saved_tables: usize,
+    saved_in_table: bool,
+    saved_table_rows: Vec<Vec<String>>,
+    saved_table_row: Vec<String>,
+    saved_pending_list_label: String,
+    saved_current_ls: Option<i32>,
+    saved_list_level: usize,
+    saved_list_counters: HashMap<(i32, usize), i32>,
 }
 
 #[derive(Clone, Copy)]
@@ -259,6 +307,11 @@ struct Parser<'a> {
     comments: Vec<String>,
     pending_author: Option<String>,
     capture: Option<Capture>,
+    destination: Option<DestinationState>,
+    headers: Vec<String>,
+    footers: Vec<String>,
+    seen_headers: HashSet<String>,
+    seen_footers: HashSet<String>,
     list_def_mode: Option<ListDefMode>,
     list_def_depth: usize,
     current_list_levels: HashMap<u32, ListLevelInfo>,
@@ -307,6 +360,11 @@ impl<'a> Parser<'a> {
             comments: Vec::new(),
             pending_author: None,
             capture: None,
+            destination: None,
+            headers: Vec::new(),
+            footers: Vec::new(),
+            seen_headers: HashSet::new(),
+            seen_footers: HashSet::new(),
             list_def_mode: None,
             list_def_depth: 0,
             current_list_levels: HashMap::new(),
@@ -359,6 +417,15 @@ impl<'a> Parser<'a> {
                     if self.list_def_mode.is_some() && self.list_def_depth == self.stack.len() {
                         self.finish_list_def();
                     }
+                    let closing_destination = self
+                        .destination
+                        .as_ref()
+                        .is_some_and(|destination| destination.depth == self.stack.len());
+                    if closing_destination
+                        && let Some(destination) = self.destination.take()
+                    {
+                        self.finish_destination(destination);
+                    }
                     if self.stack.len() > 1 {
                         self.stack.pop();
                         self.uc = self.stack.last().map(|group| group.uc).unwrap_or(1);
@@ -410,6 +477,8 @@ impl<'a> Parser<'a> {
             footnotes: self.footnotes,
             endnotes: self.endnotes,
             comments: self.comments,
+            headers: self.headers,
+            footers: self.footers,
             codepage: self.codepage,
         })
     }
@@ -634,6 +703,12 @@ impl<'a> Parser<'a> {
             "atnauthor" => self.begin_capture(CaptureKind::AnnotationAuthor),
             "atnid" | "atndate" | "atnref" | "atnparent" | "atntime" | "atnicn" => {
                 self.mark_group_skipped()
+            }
+            "header" | "headerl" | "headerr" | "headerf" => {
+                self.begin_destination(HeaderFooterKind::Header)
+            }
+            "footer" | "footerl" | "footerr" | "footerf" => {
+                self.begin_destination(HeaderFooterKind::Footer)
             }
             "trowd" => {}
             "clmgf" | "clmrg" | "clvmgf" | "clvmrg" => self.merged_cells = true,
@@ -990,6 +1065,79 @@ impl<'a> Parser<'a> {
         Some(format!("{indent}{marker}"))
     }
 
+    fn begin_destination(&mut self, kind: HeaderFooterKind) {
+        if self.destination.is_some() {
+            self.mark_group_skipped();
+            return;
+        }
+        self.end_paragraph();
+        self.flush_table();
+        self.destination = Some(DestinationState {
+            depth: self.stack.len(),
+            kind,
+            saved_current: std::mem::take(&mut self.current),
+            saved_heading: self.heading.take(),
+            saved_blocks: std::mem::take(&mut self.blocks),
+            saved_paragraphs: self.paragraphs,
+            saved_headings: self.headings,
+            saved_list_items: self.list_items,
+            saved_tables: self.tables,
+            saved_in_table: self.in_table,
+            saved_table_rows: std::mem::take(&mut self.table_rows),
+            saved_table_row: std::mem::take(&mut self.table_row),
+            saved_pending_list_label: std::mem::take(&mut self.pending_list_label),
+            saved_current_ls: self.current_ls.take(),
+            saved_list_level: self.list_level,
+            saved_list_counters: std::mem::take(&mut self.list_counters),
+        });
+        self.paragraphs = 0;
+        self.headings = 0;
+        self.list_items = 0;
+        self.tables = 0;
+        self.in_table = false;
+        self.list_level = 0;
+    }
+
+    fn finish_destination(&mut self, destination: DestinationState) {
+        self.end_paragraph();
+        self.flush_table();
+        let blocks = std::mem::take(&mut self.blocks);
+        let destination_tables = self.tables;
+        self.current = destination.saved_current;
+        self.heading = destination.saved_heading;
+        self.blocks = destination.saved_blocks;
+        self.paragraphs = destination.saved_paragraphs;
+        self.headings = destination.saved_headings;
+        self.list_items = destination.saved_list_items;
+        self.tables = destination.saved_tables + destination_tables;
+        self.in_table = destination.saved_in_table;
+        self.table_rows = destination.saved_table_rows;
+        self.table_row = destination.saved_table_row;
+        self.pending_list_label = destination.saved_pending_list_label;
+        self.current_ls = destination.saved_current_ls;
+        self.list_level = destination.saved_list_level;
+        self.list_counters = destination.saved_list_counters;
+        if blocks.is_empty() {
+            return;
+        }
+        let key = blocks.join("\n\n");
+        if key.trim().is_empty() {
+            return;
+        }
+        match destination.kind {
+            HeaderFooterKind::Header => {
+                if self.seen_headers.insert(key.clone()) {
+                    self.headers.push(key);
+                }
+            }
+            HeaderFooterKind::Footer => {
+                if self.seen_footers.insert(key.clone()) {
+                    self.footers.push(key);
+                }
+            }
+        }
+    }
+
     fn flush_table(&mut self) {
         if !self.in_table && self.table_row.is_empty() && self.table_rows.is_empty() {
             return;
@@ -1080,14 +1228,6 @@ fn is_skipped_destination(word: &str) -> bool {
             | "datastore"
             | "colorschememapping"
             | "fldinst"
-            | "header"
-            | "headerl"
-            | "headerr"
-            | "headerf"
-            | "footer"
-            | "footerl"
-            | "footerr"
-            | "footerf"
             | "bkmkstart"
             | "bkmkend"
             | "pntxta"
@@ -1263,6 +1403,26 @@ Baris\line dua\par
             .collect();
         assert!(codes.contains(&"IMAGES_NOT_EXTRACTED"), "{codes:?}");
         assert!(!codes.contains(&"TABLES_FLATTENED"), "{codes:?}");
+    }
+
+    #[test]
+    fn extracts_headers_and_footers() {
+        let rtf = br"{\rtf1\ansi Isi\par{\header Halaman\par}{\headerr Halaman\par}{\footer Rahasia\par}}";
+        let converted = convert(rtf).unwrap();
+        let content = String::from_utf8(converted.files[0].bytes.clone()).unwrap();
+        assert_eq!(
+            content,
+            "Isi\n\n## Header\n\nHalaman\n\n## Footer\n\nRahasia\n"
+        );
+        assert!(converted.warnings.is_empty(), "{:?}", converted.warnings);
+        assert!(
+            converted
+                .summary
+                .iter()
+                .any(|line| line == "Headers extracted: 1, footers extracted: 1."),
+            "{:?}",
+            converted.summary
+        );
     }
 
     #[test]

@@ -182,6 +182,8 @@ setiap paket.
   peringatan `NOTES_NOT_EXTRACTED`.
 - Tabel diekstrak sebagai tabel Markdown. Sel gabungan ditulis sebagai sel
   terpisah dan diberi peringatan `MERGED_CELLS_FLATTENED`.
+- Header dan footer dari `header*`/`footer*` diekstrak ke bagian `## Header`
+  dan `## Footer`. Header/footer yang identik hanya ditulis sekali.
 - Objek tertanam belum diekstrak. Peringatan: `OBJECTS_NOT_EXTRACTED`.
 
 ## Batas ODT
@@ -328,3 +330,7 @@ setiap paket.
   dari Word. Sel gabungan ditulis sebagai sel terpisah dengan peringatan
   `MERGED_CELLS_FLATTENED`. Sebelumnya sel digabung dengan pemisah ` | ` dan
   hanya ada peringatan `TABLES_FLATTENED`.
+- Header dan footer RTF sekarang diekstrak ke bagian `## Header` dan
+  `## Footer`, termasuk tabel dan gambar, dengan ringkasan jumlah header dan
+  footer. Header/footer yang identik hanya ditulis sekali. Sebelumnya bagian
+  ini dibuang tanpa peringatan.
