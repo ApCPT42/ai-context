@@ -538,6 +538,60 @@ impl Renderer {
         Ok(())
     }
 
+    fn vml_preview(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        part: &str,
+        rels: &HashMap<String, ooxml::Relationship>,
+        spid: Option<&str>,
+        slide: &mut Slide,
+    ) -> Result<(), ConvertError> {
+        let Some(spid) = spid else {
+            return Ok(());
+        };
+        for rel in rels.values() {
+            if !rel.kind.ends_with("/vmlDrawing") {
+                continue;
+            }
+            let Some(vml_part) = ooxml::resolve_target(part, &rel.target) else {
+                continue;
+            };
+            let Some(xml) = ooxml::part_text(zip, &vml_part).map_err(|error| invalid(&error))? else {
+                continue;
+            };
+            let Ok(root) = xmltree::parse(&xml) else {
+                continue;
+            };
+            let mut rel_id: Option<String> = None;
+            root.walk(&mut |element| {
+                if element.name == "shape" && element.attr("id") == Some(spid) {
+                    if let Some(image) = find_element(element, "imagedata") {
+                        rel_id = image
+                            .attr("o:relid")
+                            .or_else(|| image.attr("r:id"))
+                            .map(str::to_string);
+                    }
+                }
+            });
+            let Some(rel_id) = rel_id else {
+                continue;
+            };
+            let vml_rels =
+                ooxml::relationships(zip, &vml_part).map_err(|error| invalid(&error))?;
+            let Some(image_part) = vml_rels.get(&rel_id).and_then(|image_rel| {
+                ooxml::resolve_target(&vml_part, &image_rel.target)
+            }) else {
+                continue;
+            };
+            match self.media.add(zip, &image_part).map_err(|error| invalid(&error))? {
+                MediaOutcome::Added(path) => slide.blocks.push(format!("![]({path})")),
+                MediaOutcome::Missing => self.missing_images += 1,
+                MediaOutcome::UnsupportedType => {}
+            }
+        }
+        Ok(())
+    }
+
     fn graphic_frame(
         &mut self,
         zip: &mut ZipArchive<Cursor<&[u8]>>,
@@ -647,8 +701,11 @@ impl Renderer {
                 }
                 None => self.embedded.skip(),
             }
-            if let Some(picture) = find_element(ole, "pic") {
+            if let Some(picture) = find_element(frame, "pic") {
                 self.picture(zip, part, rels, picture, slide)?;
+            } else {
+                let spid = ole.attr("spid").map(str::to_string);
+                self.vml_preview(zip, part, rels, spid.as_deref(), slide)?;
             }
         }
         Ok(())

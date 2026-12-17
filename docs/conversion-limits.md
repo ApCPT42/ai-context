@@ -1,9 +1,10 @@
 # Batas konversi File Conversion 4LLM
 
 Hasil uji nyata pada 14-15 Desember 2026 di Windows x64. File uji dibuat dengan
-python-docx, XlsxWriter, python-pptx, dan ekspor PDF LibreOffice. Semua file
-memakai isi yang umum dipakai orang: heading, teks tebal/miring, daftar, tabel,
-gambar, angka, tanggal, formula, chart, dan catatan pembicara.
+python-docx, XlsxWriter, python-pptx, dan ekspor PDF LibreOffice. File uji
+objek tertanam juga dibuat dengan Word, PowerPoint 2007, dan LibreOffice. Semua
+file memakai isi yang umum dipakai orang: heading, teks tebal/miring, daftar,
+tabel, gambar, angka, tanggal, formula, chart, dan catatan pembicara.
 
 ## Hasil uji
 
@@ -47,7 +48,9 @@ setiap paket.
   `EMBEDDED_OBJECTS_NOT_CONVERTED`; objek yang hilang, rusak, atau melewati
   batas 16 MiB per objek dan 50 objek per dokumen memberi peringatan
   `EMBEDDED_OBJECTS_SKIPPED`. Macro tidak diekstrak. Peringatan:
-  `MACROS_IGNORED`.
+  `MACROS_IGNORED`. Format objek dideteksi dari isi file, jadi `.bin` berisi
+  PDF atau XLSX dan OLE gabungan dengan stream `CONTENTS`/`Package`/`Workbook`
+  tetap dikonversi.
 - Gambar disalin ke `images/`. Teks alternatif dipakai bila ada.
 
 ## Batas PDF
@@ -146,7 +149,9 @@ setiap paket.
   dan ditautkan di Markdown; gambar pratinjau di dalam objek ikut diekstrak.
   File yang tidak bisa dikonversi tetap disalin dan memberi peringatan
   `EMBEDDED_OBJECTS_NOT_CONVERTED`; objek yang hilang, rusak, atau melewati
-  batas memberi peringatan `EMBEDDED_OBJECTS_SKIPPED`.
+  batas memberi peringatan `EMBEDDED_OBJECTS_SKIPPED`. Format objek dideteksi
+  dari isi file, termasuk `.bin` dan OLE gabungan. Pratinjau objek di
+  `mc:Fallback` atau `vmlDrawing` ikut diekstrak.
 - Teks, bullet, tabel, gambar, dan catatan pembicara diekstrak.
 - Satu file Markdown ditulis per slide di `slides/`.
 
@@ -302,3 +307,8 @@ setiap paket.
   `metadata/embeddings.json`, dan dikonversi ke `embedded/<n>/` bila formatnya
   didukung. Sebelumnya hanya ada peringatan `EMBEDDED_OBJECTS_SKIPPED` dan isi
   objek hilang.
+- Tes objek tertanam kini memakai file DOCX dan PPTX nyata dari Word,
+  PowerPoint 2007, dan LibreOffice. Perbaikannya: pratinjau PPTX di
+  `mc:Fallback` dan `vmlDrawing` ikut diekstrak; objek `.bin` berisi PDF/XLSX
+  atau stream OLE gabungan (`CONTENTS`, `Package`, `Workbook`) dikenali dari
+  isinya dan dikonversi.

@@ -65,6 +65,14 @@ fn png() -> &'static [u8] {
     b"\x89PNG\r\n\x1a\nfake-image-bytes"
 }
 
+fn real_fixture(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join(name);
+    fs::read(&path).unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()))
+}
+
 fn docx() -> Vec<u8> {
     let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
 <w:body>
@@ -1492,6 +1500,370 @@ fn docx_embedded_binary_is_copied_with_warning() {
             .warnings
             .iter()
             .any(|warning| warning.code == "EMBEDDED_OBJECTS_SKIPPED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn libreoffice_docx_embedded_objects_are_extracted() {
+    let root = TempRoot::new("lo-docx-embedded");
+    let output = root.output();
+    let source = root.file("objek-lo.docx", &real_fixture("embedded_objects_lo.docx"));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-lo-docx-embedded",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Laporan dengan objek tertanam"), "{content}");
+    assert!(content.contains("Isi utama dokumen."), "{content}");
+    assert!(
+        content.contains("Embedded file: oleObject1.xlsx ([converted](embedded/1/tables/Data.csv), [original](embeddings/oleObject1.xlsx))"),
+        "{content}"
+    );
+    assert!(
+        content.contains("Embedded file: oleObject2.bin ([converted](embedded/2/content.md), [original](embeddings/oleObject2.bin))"),
+        "{content}"
+    );
+    let table = fs::read_to_string(outcome.package_dir.join("embedded/1/tables/Data.csv")).unwrap();
+    assert!(table.contains("Kode,Nilai"), "{table}");
+    assert!(table.contains("A,10"), "{table}");
+    let pdf_content = fs::read_to_string(outcome.package_dir.join("embedded/2/content.md")).unwrap();
+    assert!(pdf_content.contains("Laporan PDF tertanam"), "{pdf_content}");
+    assert!(outcome.package_dir.join("images/image2.png").is_file());
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial, "{:?}", manifest.warnings);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "LAYOUT_NOT_RECONSTRUCTED"
+                && warning.message.contains("Embedded file 'oleObject2.bin'")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "EMBEDDED_OBJECTS_SKIPPED"
+                || warning.code == "EMBEDDED_OBJECTS_NOT_CONVERTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn libreoffice_pptx_embedded_objects_are_extracted() {
+    let root = TempRoot::new("lo-pptx-embedded");
+    let output = root.output();
+    let source = root.file("objek-lo.pptx", &real_fixture("embedded_objects_lo.pptx"));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-lo-pptx-embedded",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Isi utama presentasi."), "{content}");
+    assert!(
+        content.contains("Embedded file: oleObject1.xlsx ([converted](embedded/1/tables/Data.csv), [original](embeddings/oleObject1.xlsx))"),
+        "{content}"
+    );
+    assert!(
+        content.contains("Embedded file: oleObject2.bin ([converted](embedded/2/content.md), [original](embeddings/oleObject2.bin))"),
+        "{content}"
+    );
+    assert!(
+        content.contains("![Worksheet preview](images/image1.png)"),
+        "{content}"
+    );
+    assert!(
+        content.contains("![PDF preview](images/image2.png)"),
+        "{content}"
+    );
+    let table = fs::read_to_string(outcome.package_dir.join("embedded/1/tables/Data.csv")).unwrap();
+    assert!(table.contains("Kode,Nilai"), "{table}");
+    let pdf_content = fs::read_to_string(outcome.package_dir.join("embedded/2/content.md")).unwrap();
+    assert!(pdf_content.contains("Laporan PDF tertanam"), "{pdf_content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial, "{:?}", manifest.warnings);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "LAYOUT_NOT_RECONSTRUCTED"
+                && warning.message.contains("Embedded file 'oleObject2.bin'")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "EMBEDDED_OBJECTS_SKIPPED"
+                || warning.code == "EMBEDDED_OBJECTS_NOT_CONVERTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn office_docx_embedded_objects_are_extracted() {
+    let root = TempRoot::new("office-docx-embedded");
+    let output = root.output();
+    let source = root.file("office.docx", &real_fixture("office_embedded.docx"));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-office-docx-embedded",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Laporan dengan objek tertanam"), "{content}");
+    assert!(content.contains("Isi utama dokumen."), "{content}");
+
+    let metadata_text = fs::read_to_string(outcome.package_dir.join("metadata/embeddings.json")).unwrap();
+    let metadata: serde_json::Value = serde_json::from_str(&metadata_text).unwrap();
+    let files = metadata["files"].as_array().unwrap();
+    let pdf = files
+        .iter()
+        .find(|entry| entry["name"] == "oleObject1.bin")
+        .expect("the embedded PDF is recorded");
+    assert_eq!(pdf["converted"], true, "{pdf}");
+    let pdf_path = pdf["content"].as_str().unwrap();
+    assert!(pdf_path.ends_with("/content.md"), "{pdf_path}");
+    let pdf_content = fs::read_to_string(outcome.package_dir.join(pdf_path)).unwrap();
+    assert!(pdf_content.contains("Laporan PDF tertanam"), "{pdf_content}");
+    assert!(content.contains("Embedded file: oleObject1.bin ([converted]("), "{content}");
+
+    let xlsx = files
+        .iter()
+        .find(|entry| entry["name"] == "Microsoft_Office_Excel_Worksheet1.xlsx")
+        .expect("the embedded Excel workbook is recorded");
+    assert_eq!(xlsx["converted"], true, "{xlsx}");
+    let table_path = xlsx["content"].as_str().unwrap();
+    let table = fs::read_to_string(outcome.package_dir.join(table_path)).unwrap();
+    assert!(table.contains("Kode,Nilai"), "{table}");
+    assert!(table.contains("A,10"), "{table}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial, "{:?}", manifest.warnings);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "LAYOUT_NOT_RECONSTRUCTED"
+                && warning.message.contains("Embedded file 'oleObject1.bin'")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(
+        manifest.warnings.iter().any(|warning| warning.code == "MEDIA_TYPE_SKIPPED"),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "EMBEDDED_OBJECTS_SKIPPED"
+                || warning.code == "EMBEDDED_OBJECTS_NOT_CONVERTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn office_pptx_embedded_objects_are_extracted() {
+    let root = TempRoot::new("office-pptx-embedded");
+    let output = root.output();
+    let source = root.file("office.pptx", &real_fixture("office_embedded.pptx"));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-office-pptx-embedded",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Lampiran"), "{content}");
+    assert!(content.contains("Isi utama presentasi."), "{content}");
+
+    let metadata_text = fs::read_to_string(outcome.package_dir.join("metadata/embeddings.json")).unwrap();
+    let metadata: serde_json::Value = serde_json::from_str(&metadata_text).unwrap();
+    let files = metadata["files"].as_array().unwrap();
+    let pdf = files
+        .iter()
+        .find(|entry| entry["name"] == "oleObject1.bin")
+        .expect("the embedded PDF is recorded");
+    assert_eq!(pdf["converted"], true, "{pdf}");
+    let pdf_path = pdf["content"].as_str().unwrap();
+    let pdf_content = fs::read_to_string(outcome.package_dir.join(pdf_path)).unwrap();
+    assert!(pdf_content.contains("Laporan PDF tertanam"), "{pdf_content}");
+    assert!(content.contains("Embedded file: oleObject1.bin ([converted]("), "{content}");
+
+    let xlsx = files
+        .iter()
+        .find(|entry| entry["name"] == "Microsoft_Office_Excel_Worksheet1.xlsx")
+        .expect("the embedded Excel workbook is recorded");
+    assert_eq!(xlsx["converted"], true, "{xlsx}");
+    let table_path = xlsx["content"].as_str().unwrap();
+    let table = fs::read_to_string(outcome.package_dir.join(table_path)).unwrap();
+    assert!(table.contains("Kode,Nilai"), "{table}");
+    assert!(table.contains("A,10"), "{table}");
+
+    assert!(outcome.package_dir.join("images/image2.png").is_file());
+    assert!(content.contains("![](images/image2.png)"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial, "{:?}", manifest.warnings);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "LAYOUT_NOT_RECONSTRUCTED"
+                && warning.message.contains("Embedded file 'oleObject1.bin'")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(
+        manifest.warnings.iter().any(|warning| warning.code == "MEDIA_TYPE_SKIPPED"),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "EMBEDDED_OBJECTS_SKIPPED"
+                || warning.code == "EMBEDDED_OBJECTS_NOT_CONVERTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn real_docx_embedded_objects_are_extracted() {
+    let root = TempRoot::new("real-docx-embedded");
+    let output = root.output();
+    let source = root.file("objek.docx", &real_fixture("embedded_objects.docx"));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-docx-embedded",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Laporan dengan objek tertanam"), "{content}");
+    assert!(content.contains("Isi utama dokumen."), "{content}");
+    assert!(
+        content.contains("Embedded file: Microsoft_Excel_Worksheet1.xlsx ([converted](embedded/1/tables/Data.csv), [original](embeddings/Microsoft_Excel_Worksheet1.xlsx))"),
+        "{content}"
+    );
+    assert!(
+        content.contains("Embedded file: document1.pdf ([converted](embedded/2/content.md), [original](embeddings/document1.pdf))"),
+        "{content}"
+    );
+    let table = fs::read_to_string(outcome.package_dir.join("embedded/1/tables/Data.csv")).unwrap();
+    assert!(table.contains("Kode,Nilai"), "{table}");
+    assert!(table.contains("A,10"), "{table}");
+    assert!(table.contains("B,20"), "{table}");
+    let pdf_content = fs::read_to_string(outcome.package_dir.join("embedded/2/content.md")).unwrap();
+    assert!(pdf_content.contains("Laporan PDF tertanam"), "{pdf_content}");
+    assert!(pdf_content.contains("Isi PDF dari LibreOffice."), "{pdf_content}");
+    assert!(outcome.package_dir.join("embeddings/Microsoft_Excel_Worksheet1.xlsx").is_file());
+    assert!(outcome.package_dir.join("embeddings/document1.pdf").is_file());
+    assert!(outcome.package_dir.join("images/excel_preview.png").is_file());
+    assert!(outcome.package_dir.join("images/pdf_preview.png").is_file());
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial, "{:?}", manifest.warnings);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "LAYOUT_NOT_RECONSTRUCTED"
+                && warning.message.contains("Embedded file 'document1.pdf'")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "EMBEDDED_OBJECTS_SKIPPED"
+                || warning.code == "EMBEDDED_OBJECTS_NOT_CONVERTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn real_pptx_embedded_objects_are_extracted() {
+    let root = TempRoot::new("real-pptx-embedded");
+    let output = root.output();
+    let source = root.file("objek.pptx", &real_fixture("embedded_objects.pptx"));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-pptx-embedded",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("## Lampiran"), "{content}");
+    assert!(content.contains("Isi utama presentasi."), "{content}");
+    assert!(
+        content.contains("Embedded file: Microsoft_Excel_Worksheet1.xlsx ([converted](embedded/1/tables/Data.csv), [original](embeddings/Microsoft_Excel_Worksheet1.xlsx))"),
+        "{content}"
+    );
+    assert!(
+        content.contains("Embedded file: document1.pdf ([converted](embedded/2/content.md), [original](embeddings/document1.pdf))"),
+        "{content}"
+    );
+    assert!(
+        content.contains("![Worksheet preview](images/excel_preview.png)"),
+        "{content}"
+    );
+    assert!(
+        content.contains("![PDF preview](images/pdf_preview.png)"),
+        "{content}"
+    );
+    let table = fs::read_to_string(outcome.package_dir.join("embedded/1/tables/Data.csv")).unwrap();
+    assert!(table.contains("Kode,Nilai"), "{table}");
+    assert!(table.contains("A,10"), "{table}");
+    let pdf_content = fs::read_to_string(outcome.package_dir.join("embedded/2/content.md")).unwrap();
+    assert!(pdf_content.contains("Laporan PDF tertanam"), "{pdf_content}");
+    assert!(pdf_content.contains("Isi PDF dari LibreOffice."), "{pdf_content}");
+    assert!(outcome.package_dir.join("images/excel_preview.png").is_file());
+    assert!(outcome.package_dir.join("images/pdf_preview.png").is_file());
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial, "{:?}", manifest.warnings);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "LAYOUT_NOT_RECONSTRUCTED"
+                && warning.message.contains("Embedded file 'document1.pdf'")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "EMBEDDED_OBJECTS_SKIPPED"
+                || warning.code == "EMBEDDED_OBJECTS_NOT_CONVERTED"),
         "{:?}",
         manifest.warnings
     );
