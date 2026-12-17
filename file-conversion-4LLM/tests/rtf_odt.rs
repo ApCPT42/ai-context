@@ -324,6 +324,60 @@ fn real_odt_headers_and_footers_are_extracted() {
 }
 
 #[test]
+fn rtf_tables_become_markdown() {
+    let root = TempRoot::new("rtf-table");
+    let output = root.output();
+    let rtf = br"{\rtf1\ansi\trowd\pard\intbl Nama\cell Nilai\cell\row\pard\intbl A\cell 1\cell\row\pard Selesai\par}";
+    let source = root.file("tabel.rtf", rtf);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-rtf-table",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        content,
+        "| Nama | Nilai |\n| --- | --- |\n| A | 1 |\n\nSelesai\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Tables extracted: 1."), "{readme}");
+}
+
+#[test]
+fn real_rtf_table_is_extracted() {
+    let root = TempRoot::new("real-rtf-table");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("rtf_table.rtf");
+    let source = root.file("tabel.rtf", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-rtf-table",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Laporan tabel"), "{content}");
+    assert!(
+        content.contains("| Nama | Nilai |\n| --- | --- |\n| A | 10 |"),
+        "{content}"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Tables extracted: 1."), "{readme}");
+}
+
+#[test]
 fn rtf_extracts_list_numbering_and_labels() {
     let root = TempRoot::new("rtf-list");
     let output = root.output();

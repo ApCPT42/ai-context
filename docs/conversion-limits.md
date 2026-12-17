@@ -180,8 +180,9 @@ setiap paket.
   diambil dari `atnauthor`; tanpa nama, baris hanya berisi isi komentar.
   Tanggal dan referensi belum ditulis. Anotasi kosong atau rusak tetap memberi
   peringatan `NOTES_NOT_EXTRACTED`.
-- Objek tertanam belum diekstrak. Peringatan: `OBJECTS_NOT_EXTRACTED`. Tabel
-  ditulis sebagai teks dengan pemisah ` | ` dan peringatan `TABLES_FLATTENED`.
+- Tabel diekstrak sebagai tabel Markdown. Sel gabungan ditulis sebagai sel
+  terpisah dan diberi peringatan `MERGED_CELLS_FLATTENED`.
+- Objek tertanam belum diekstrak. Peringatan: `OBJECTS_NOT_EXTRACTED`.
 
 ## Batas ODT
 
@@ -323,3 +324,7 @@ setiap paket.
 - Header dan footer DOCX dan ODT sekarang diekstrak ke bagian `## Header` dan
   `## Footer`, termasuk tabel dan gambar. Instruksi field kompleks di DOCX
   tidak lagi ditulis. Sebelumnya header/footer hilang tanpa peringatan.
+- Tabel RTF sekarang diekstrak sebagai tabel Markdown, termasuk tabel nyata
+  dari Word. Sel gabungan ditulis sebagai sel terpisah dengan peringatan
+  `MERGED_CELLS_FLATTENED`. Sebelumnya sel digabung dengan pemisah ` | ` dan
+  hanya ada peringatan `TABLES_FLATTENED`.

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::converters::{Converted, OutputFile, artifact, warning};
+use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
 use crate::error::ConvertError;
 use crate::manifest::sha256_hex;
 
@@ -10,9 +10,9 @@ const MAX_RTF_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 ///
 /// The reader keeps text, paragraph breaks, tabs, headings (`\outlinelevel`),
 /// footnotes/endnotes, annotations/comments, list markers, Unicode escapes,
-/// and embedded PNG/JPEG pictures. Font tables, styles, objects, headers, and
-/// footers are not extracted; unsupported images, tables, objects, and legacy
-/// lists produce an explicit warning.
+/// Markdown tables, and embedded PNG/JPEG pictures. Font tables, styles,
+/// objects, headers, and footers are not extracted; unsupported images,
+/// objects, merged table cells, and legacy lists produce an explicit warning.
 pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     let parsed = Parser::new(bytes).run()?;
 
@@ -26,10 +26,10 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             ),
         ));
     }
-    if parsed.tables > 0 {
+    if parsed.merged_cells {
         warnings.push(warning(
-            "TABLES_FLATTENED",
-            "The RTF has tables. Cell text is kept with ` | ` separators, but row structure and header rows are not marked.",
+            "MERGED_CELLS_FLATTENED",
+            "Merged table cells are written as separate cells; merge ranges are not kept.",
         ));
     }
     if parsed.legacy_lists > 0 {
@@ -134,6 +134,9 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     if !parsed.comments.is_empty() {
         summary.push(format!("Comments extracted: {}.", parsed.comments.len()));
     }
+    if parsed.tables > 0 {
+        summary.push(format!("Tables extracted: {}.", parsed.tables));
+    }
 
     let mut files = vec![OutputFile {
         path: "content.md".to_string(),
@@ -161,6 +164,7 @@ struct Parsed {
     image_files: Vec<OutputFile>,
     image_paths: Vec<String>,
     tables: usize,
+    merged_cells: bool,
     objects: usize,
     annotations_failed: usize,
     legacy_lists: usize,
@@ -242,6 +246,10 @@ struct Parser<'a> {
     seen_images: HashSet<String>,
     pict: Option<PictState>,
     tables: usize,
+    merged_cells: bool,
+    in_table: bool,
+    table_rows: Vec<Vec<String>>,
+    table_row: Vec<String>,
     objects: usize,
     annotations_failed: usize,
     legacy_lists: usize,
@@ -286,6 +294,10 @@ impl<'a> Parser<'a> {
             seen_images: HashSet::new(),
             pict: None,
             tables: 0,
+            merged_cells: false,
+            in_table: false,
+            table_rows: Vec::new(),
+            table_row: Vec::new(),
             objects: 0,
             annotations_failed: 0,
             legacy_lists: 0,
@@ -380,6 +392,7 @@ impl<'a> Parser<'a> {
             return Err(invalid("the document has unbalanced braces"));
         }
         self.end_paragraph();
+        self.flush_table();
 
         Ok(Parsed {
             blocks: self.blocks,
@@ -389,6 +402,7 @@ impl<'a> Parser<'a> {
             image_files: self.image_files,
             image_paths: self.image_paths,
             tables: self.tables,
+            merged_cells: self.merged_cells,
             objects: self.objects,
             annotations_failed: self.annotations_failed,
             legacy_lists: self.legacy_lists,
@@ -605,6 +619,7 @@ impl<'a> Parser<'a> {
                 self.current_ls = None;
                 self.list_level = 0;
                 self.pending_list_label.clear();
+                self.in_table = false;
             }
             "pict" => self.begin_pict(),
             "object" | "objdata" => {
@@ -620,7 +635,9 @@ impl<'a> Parser<'a> {
             "atnid" | "atndate" | "atnref" | "atnparent" | "atntime" | "atnicn" => {
                 self.mark_group_skipped()
             }
-            "trowd" => self.tables += 1,
+            "trowd" => {}
+            "clmgf" | "clmrg" | "clvmgf" | "clvmrg" => self.merged_cells = true,
+            "intbl" => self.in_table = true,
             "ls" => {
                 if let Some(value) = param {
                     self.current_ls = (value > 0).then_some(value);
@@ -635,8 +652,30 @@ impl<'a> Parser<'a> {
                 self.legacy_lists += 1;
                 self.mark_group_skipped();
             }
-            "cell" => self.push_str(" | "),
-            "row" => self.end_paragraph(),
+            "cell" => {
+                if self.in_table || !self.table_row.is_empty() {
+                    let text = collapse_whitespace(&self.current);
+                    self.table_row.push(text);
+                    self.current.clear();
+                }
+            }
+            "row" => {
+                if self.in_table || !self.table_row.is_empty() || !self.current.trim().is_empty() {
+                    if !self.current.trim().is_empty() {
+                        let text = collapse_whitespace(&self.current);
+                        self.table_row.push(text);
+                        self.current.clear();
+                    }
+                    if !self.table_row.is_empty() {
+                        self.table_rows.push(std::mem::take(&mut self.table_row));
+                    }
+                    self.in_table = false;
+                    self.heading = None;
+                    self.current_ls = None;
+                    self.list_level = 0;
+                    self.pending_list_label.clear();
+                }
+            }
             "bin" => self.skip_binary(param),
             _ => {}
         }
@@ -951,6 +990,31 @@ impl<'a> Parser<'a> {
         Some(format!("{indent}{marker}"))
     }
 
+    fn flush_table(&mut self) {
+        if !self.in_table && self.table_row.is_empty() && self.table_rows.is_empty() {
+            return;
+        }
+        if self.in_table && !self.current.trim().is_empty() {
+            let text = collapse_whitespace(&self.current);
+            self.table_row.push(text);
+            self.current.clear();
+        }
+        if !self.table_row.is_empty() {
+            self.table_rows.push(std::mem::take(&mut self.table_row));
+        }
+        if self.table_rows.is_empty() {
+            self.in_table = false;
+            return;
+        }
+        let rows = std::mem::take(&mut self.table_rows);
+        let rendered = markdown_table(&rows);
+        if !rendered.is_empty() {
+            self.blocks.push(rendered);
+            self.tables += 1;
+        }
+        self.in_table = false;
+    }
+
     fn end_paragraph(&mut self) {
         if self.capture.is_some() {
             self.skip_chars = 0;
@@ -963,6 +1027,13 @@ impl<'a> Parser<'a> {
             return;
         }
         self.skip_chars = 0;
+        if self.in_table {
+            if !self.current.trim().is_empty() && !self.current.ends_with(char::is_whitespace) {
+                self.current.push(' ');
+            }
+            return;
+        }
+        self.flush_table();
         let text = self
             .current
             .lines()
@@ -1177,16 +1248,37 @@ Baris\line dua\par
     }
 
     #[test]
-    fn reports_skipped_images_and_tables() {
-        let rtf = br"{\rtf1\ansi Halo\par{\pict\pngblip 89504e47}\trowd A\cell B\cell\row}";
+    fn extracts_tables_and_reports_skipped_images() {
+        let rtf = br"{\rtf1\ansi Halo\par{\pict\pngblip 89504e47}\trowd\pard\intbl A\cell B\cell\row\pard\intbl 1\cell 2\cell\row\pard Selesai\par}";
         let converted = convert(rtf).unwrap();
+        let content = String::from_utf8(converted.files[0].bytes.clone()).unwrap();
+        assert_eq!(
+            content,
+            "Halo\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nSelesai\n"
+        );
         let codes: Vec<&str> = converted
             .warnings
             .iter()
             .map(|warning| warning.code.as_str())
             .collect();
         assert!(codes.contains(&"IMAGES_NOT_EXTRACTED"), "{codes:?}");
-        assert!(codes.contains(&"TABLES_FLATTENED"), "{codes:?}");
+        assert!(!codes.contains(&"TABLES_FLATTENED"), "{codes:?}");
+    }
+
+    #[test]
+    fn warns_about_merged_table_cells() {
+        let rtf = br"{\rtf1\ansi\trowd\clmgf\cellx100\clmrg\cellx200\pard\intbl Total\cell\cell\row\pard\intbl A\cell 1\cell\row}";
+        let converted = convert(rtf).unwrap();
+        let content = String::from_utf8(converted.files[0].bytes.clone()).unwrap();
+        assert_eq!(content, "| Total |  |\n| --- | --- |\n| A | 1 |\n");
+        assert!(
+            converted
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "MERGED_CELLS_FLATTENED"),
+            "{:?}",
+            converted.warnings
+        );
     }
 
     #[test]
