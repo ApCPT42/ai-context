@@ -81,6 +81,28 @@ impl EmbeddedStore {
         };
 
         let file_name = part.rsplit('/').next().unwrap_or("embedded");
+        Ok(self.add_bytes(part, file_name, bytes, prog_id, ocr_language, depth))
+    }
+
+    /// Add embedded object bytes that did not come from an OOXML package part.
+    pub(crate) fn add_bytes(
+        &mut self,
+        source: &str,
+        file_name: &str,
+        bytes: Vec<u8>,
+        prog_id: Option<&str>,
+        ocr_language: OcrLanguage,
+        depth: usize,
+    ) -> EmbeddedOutcome {
+        if let Some(markdown) = self.by_part.get(source) {
+            return EmbeddedOutcome::Added {
+                markdown: markdown.clone(),
+            };
+        }
+        if self.entries.len() >= MAX_EMBEDDED_FILES {
+            self.skipped += 1;
+            return EmbeddedOutcome::Skipped;
+        }
         let (stem, extension) = match file_name.rsplit_once('.') {
             Some((stem, extension)) if !extension.is_empty() => {
                 (sanitize_stem(stem), extension.to_ascii_lowercase())
@@ -169,15 +191,15 @@ impl EmbeddedStore {
         self.entries.push(json!({
             "name": name,
             "path": path,
-            "part": part,
+            "part": source,
             "prog_id": prog_id,
             "size": bytes.len(),
             "sha256": hash,
             "converted": link.is_some(),
             "content": link,
         }));
-        self.by_part.insert(part.to_string(), markdown.clone());
-        Ok(EmbeddedOutcome::Added { markdown })
+        self.by_part.insert(source.to_string(), markdown.clone());
+        EmbeddedOutcome::Added { markdown }
     }
 
     pub(crate) fn metadata_file(&self) -> Result<Option<OutputFile>, String> {
@@ -596,7 +618,12 @@ fn convert_embedded(
         Format::Xlsx => super::xlsx::convert(stem, bytes),
         Format::Xls => super::xls::convert(stem, bytes),
         Format::Pdf => super::pdf::convert(bytes, ocr_language),
-        Format::Rtf => super::rtf::convert(bytes),
+        Format::Rtf => {
+            if depth >= MAX_EMBEDDED_DEPTH {
+                return None;
+            }
+            super::rtf::convert_at_depth(bytes, ocr_language, depth + 1)
+        }
         Format::Odt => super::odt::convert(bytes),
         Format::Txt | Format::Md | Format::Sql | Format::Csv | Format::Json | Format::Xml
         | Format::Html => match crate::text::decode(bytes, Path::new(stem)) {

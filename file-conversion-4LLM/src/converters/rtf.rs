@@ -1,20 +1,34 @@
 use std::collections::{HashMap, HashSet};
 
+use crate::converters::embedded::{EmbeddedOutcome, EmbeddedStore};
 use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
 use crate::error::ConvertError;
-use crate::manifest::sha256_hex;
+use crate::manifest::{OcrLanguage, sha256_hex};
 
 const MAX_RTF_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_RTF_OBJECT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Convert one RTF document into Markdown paragraphs.
 ///
 /// The reader keeps text, paragraph breaks, tabs, headings (`\outlinelevel`),
 /// footnotes/endnotes, annotations/comments, list markers, Unicode escapes,
-/// Markdown tables, headers/footers, and embedded PNG/JPEG pictures. Font
-/// tables and styles are not extracted; unsupported images, objects, merged
-/// table cells, and legacy lists produce an explicit warning.
-pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
-    let parsed = Parser::new(bytes).run()?;
+/// Markdown tables, headers/footers, embedded objects, and embedded PNG/JPEG
+/// pictures. Font tables and styles are not extracted; unsupported images,
+/// invalid objects, merged table cells, and legacy lists produce an explicit
+/// warning.
+pub(crate) fn convert(
+    bytes: &[u8],
+    ocr_language: OcrLanguage,
+) -> Result<Converted, ConvertError> {
+    convert_at_depth(bytes, ocr_language, 0)
+}
+
+pub(crate) fn convert_at_depth(
+    bytes: &[u8],
+    ocr_language: OcrLanguage,
+    depth: usize,
+) -> Result<Converted, ConvertError> {
+    let parsed = Parser::new(bytes, ocr_language, depth).run()?;
 
     let mut warnings = Vec::new();
     if parsed.images_failed > 0 {
@@ -41,15 +55,34 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             ),
         ));
     }
-    if parsed.objects > 0 {
+    if parsed.objects_failed > 0 {
         warnings.push(warning(
             "OBJECTS_NOT_EXTRACTED",
             &format!(
-                "{} embedded object(s) were not extracted; their surrounding text is kept.",
-                parsed.objects
+                "{} embedded object(s) could not be read (missing or invalid object data, or over the size limit); their surrounding text is kept.",
+                parsed.objects_failed
             ),
         ));
     }
+    if parsed.embedded.skipped > 0 {
+        warnings.push(warning(
+            "EMBEDDED_OBJECTS_SKIPPED",
+            &format!(
+                "{} embedded object(s) could not be extracted (over the size or count limit); their surrounding text is kept.",
+                parsed.embedded.skipped
+            ),
+        ));
+    }
+    if parsed.embedded.not_converted > 0 {
+        warnings.push(warning(
+            "EMBEDDED_OBJECTS_NOT_CONVERTED",
+            &format!(
+                "{} embedded file(s) were copied to embeddings/ but not converted to text.",
+                parsed.embedded.not_converted
+            ),
+        ));
+    }
+    warnings.extend(parsed.embedded.warnings.iter().cloned());
     if parsed.annotations_failed > 0 {
         warnings.push(warning(
             "NOTES_NOT_EXTRACTED",
@@ -158,15 +191,31 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             parsed.footers.len()
         ));
     }
+    if let Some(line) = parsed.embedded.summary() {
+        summary.push(line);
+    }
 
+    let embedded_metadata = parsed
+        .embedded
+        .metadata_file()
+        .map_err(|error| invalid(&error))?;
+    let has_embedded_metadata = embedded_metadata.is_some();
     let mut files = vec![OutputFile {
         path: "content.md".to_string(),
         bytes: content.into_bytes(),
     }];
     files.extend(parsed.image_files);
+    files.extend(parsed.embedded.files);
+    if let Some(file) = embedded_metadata {
+        files.push(file);
+    }
     let mut artifacts = vec![artifact("content", "content.md")];
     for path in &parsed.image_paths {
         artifacts.push(artifact("image", path));
+    }
+    artifacts.extend(parsed.embedded.artifacts);
+    if has_embedded_metadata {
+        artifacts.push(artifact("embeddings", "metadata/embeddings.json"));
     }
 
     Ok(Converted {
@@ -186,7 +235,8 @@ struct Parsed {
     image_paths: Vec<String>,
     tables: usize,
     merged_cells: bool,
-    objects: usize,
+    objects_failed: usize,
+    embedded: EmbeddedStore,
     annotations_failed: usize,
     legacy_lists: usize,
     list_items: usize,
@@ -235,6 +285,15 @@ struct PictState {
     kind: Option<PictKind>,
     hex: String,
     binary: Vec<u8>,
+    too_large: bool,
+}
+
+struct ObjectState {
+    depth: usize,
+    class: String,
+    class_depth: Option<usize>,
+    data_depth: Option<usize>,
+    data_hex: String,
     too_large: bool,
 }
 
@@ -298,7 +357,12 @@ struct Parser<'a> {
     in_table: bool,
     table_rows: Vec<Vec<String>>,
     table_row: Vec<String>,
-    objects: usize,
+    object: Option<ObjectState>,
+    object_index: usize,
+    objects_failed: usize,
+    embedded: EmbeddedStore,
+    ocr_language: OcrLanguage,
+    depth: usize,
     annotations_failed: usize,
     legacy_lists: usize,
     list_items: usize,
@@ -328,7 +392,7 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn new(input: &'a [u8]) -> Self {
+    fn new(input: &'a [u8], ocr_language: OcrLanguage, depth: usize) -> Self {
         Self {
             input,
             index: 0,
@@ -351,7 +415,12 @@ impl<'a> Parser<'a> {
             in_table: false,
             table_rows: Vec::new(),
             table_row: Vec::new(),
-            objects: 0,
+            object: None,
+            object_index: 0,
+            objects_failed: 0,
+            embedded: EmbeddedStore::default(),
+            ocr_language,
+            depth,
             annotations_failed: 0,
             legacy_lists: 0,
             list_items: 0,
@@ -426,6 +495,23 @@ impl<'a> Parser<'a> {
                     {
                         self.finish_destination(destination);
                     }
+                    if let Some(object) = self.object.as_mut() {
+                        if object.class_depth == Some(self.stack.len()) {
+                            object.class_depth = None;
+                        }
+                        if object.data_depth == Some(self.stack.len()) {
+                            object.data_depth = None;
+                        }
+                    }
+                    let closing_object = self
+                        .object
+                        .as_ref()
+                        .is_some_and(|object| object.depth == self.stack.len());
+                    if closing_object
+                        && let Some(object) = self.object.take()
+                    {
+                        self.finish_object(object);
+                    }
                     if self.stack.len() > 1 {
                         self.stack.pop();
                         self.uc = self.stack.last().map(|group| group.uc).unwrap_or(1);
@@ -445,6 +531,26 @@ impl<'a> Parser<'a> {
                             }
                         }
                         continue;
+                    }
+                    if let Some(object) = self.object.as_mut() {
+                        if object.class_depth.is_some() {
+                            object.class.push(if byte < 0x80 {
+                                byte as char
+                            } else {
+                                cp1252(byte)
+                            });
+                            continue;
+                        }
+                        if object.data_depth.is_some() {
+                            if byte.is_ascii_hexdigit() {
+                                if object.data_hex.len() < MAX_RTF_OBJECT_BYTES * 2 {
+                                    object.data_hex.push(byte as char);
+                                } else {
+                                    object.too_large = true;
+                                }
+                            }
+                            continue;
+                        }
                     }
                     self.push(if byte < 0x80 {
                         byte as char
@@ -470,7 +576,8 @@ impl<'a> Parser<'a> {
             image_paths: self.image_paths,
             tables: self.tables,
             merged_cells: self.merged_cells,
-            objects: self.objects,
+            objects_failed: self.objects_failed,
+            embedded: self.embedded,
             annotations_failed: self.annotations_failed,
             legacy_lists: self.legacy_lists,
             list_items: self.list_items,
@@ -574,6 +681,8 @@ impl<'a> Parser<'a> {
                         | "pntext"
                         | "listtable"
                         | "listoverridetable"
+                        | "objclass"
+                        | "objdata"
                 ) {
                     self.mark_group_skipped();
                 }
@@ -691,9 +800,25 @@ impl<'a> Parser<'a> {
                 self.in_table = false;
             }
             "pict" => self.begin_pict(),
-            "object" | "objdata" => {
-                self.objects += 1;
-                self.mark_group_skipped();
+            "object" => self.begin_object(),
+            "objclass" => {
+                if let Some(object) = self.object.as_mut()
+                    && object.class_depth.is_none()
+                {
+                    object.class_depth = Some(self.stack.len());
+                }
+            }
+            "objdata" => {
+                let start = self
+                    .object
+                    .as_ref()
+                    .is_some_and(|object| object.data_depth.is_none());
+                if start {
+                    if let Some(object) = self.object.as_mut() {
+                        object.data_depth = Some(self.stack.len());
+                    }
+                    self.mark_group_skipped();
+                }
             }
             "footnote" => self.begin_capture(CaptureKind::Footnote),
             "listtext" | "pntext" => self.begin_capture(CaptureKind::ListText),
@@ -1065,6 +1190,57 @@ impl<'a> Parser<'a> {
         Some(format!("{indent}{marker}"))
     }
 
+    fn begin_object(&mut self) {
+        if self.object.is_some() {
+            return;
+        }
+        self.object = Some(ObjectState {
+            depth: self.stack.len(),
+            class: String::new(),
+            class_depth: None,
+            data_depth: None,
+            data_hex: String::new(),
+            too_large: false,
+        });
+    }
+
+    fn finish_object(&mut self, object: ObjectState) {
+        if object.too_large || object.data_hex.is_empty() {
+            self.objects_failed += 1;
+            return;
+        }
+        let raw = decode_hex(&object.data_hex);
+        let Some(payload) = parse_ole1_embedded(&raw) else {
+            self.objects_failed += 1;
+            return;
+        };
+        self.object_index += 1;
+        let index = self.object_index;
+        let class = collapse_whitespace(&object.class);
+        let prog_id = (!class.is_empty()).then_some(class.as_str());
+        let source = format!("rtf-object-{index}");
+        let file_name = format!("object-{index}.bin");
+        match self.embedded.add_bytes(
+            &source,
+            &file_name,
+            payload.data,
+            prog_id,
+            self.ocr_language,
+            self.depth,
+        ) {
+            EmbeddedOutcome::Added { markdown } => {
+                if !self.current.is_empty()
+                    && !self.current.ends_with(' ')
+                    && !self.current.ends_with('\n')
+                {
+                    self.current.push(' ');
+                }
+                self.current.push_str(&markdown);
+            }
+            EmbeddedOutcome::Skipped | EmbeddedOutcome::Missing => {}
+        }
+    }
+
     fn begin_destination(&mut self, kind: HeaderFooterKind) {
         if self.destination.is_some() {
             self.mark_group_skipped();
@@ -1297,6 +1473,47 @@ fn roman_numeral(number: u32) -> String {
     out
 }
 
+struct Ole1Embedded {
+    data: Vec<u8>,
+}
+
+fn parse_ole1_embedded(bytes: &[u8]) -> Option<Ole1Embedded> {
+    let mut index = 0usize;
+    let version = read_u32_le(bytes, &mut index)?;
+    let format_id = read_u32_le(bytes, &mut index)?;
+    if version != 0x0000_0501 || format_id != 2 {
+        return None;
+    }
+    let class_len = read_u32_le(bytes, &mut index)? as usize;
+    if class_len > 1024 {
+        return None;
+    }
+    let class_end = index.checked_add(class_len)?;
+    bytes.get(index..class_end)?;
+    index = class_end;
+    for _ in 0..2 {
+        let name_len = read_u32_le(bytes, &mut index)? as usize;
+        let name_end = index.checked_add(name_len)?;
+        bytes.get(index..name_end)?;
+        index = name_end;
+    }
+    let data_size = read_u32_le(bytes, &mut index)? as usize;
+    if data_size == 0 || data_size > MAX_RTF_OBJECT_BYTES {
+        return None;
+    }
+    let end = index.checked_add(data_size)?;
+    let data = bytes.get(index..end)?.to_vec();
+    Some(Ole1Embedded { data })
+}
+
+fn read_u32_le(bytes: &[u8], index: &mut usize) -> Option<u32> {
+    let start = *index;
+    let end = start.checked_add(4)?;
+    let slice = bytes.get(start..end)?;
+    *index = end;
+    Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
 fn decode_hex(hex: &str) -> Vec<u8> {
     let bytes = hex.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
@@ -1376,7 +1593,7 @@ mod tests {
 Halo \{dunia\} \u233?t\u233?\par
 Baris\line dua\par
 }";
-        let converted = convert(rtf).unwrap();
+        let converted = convert(rtf, OcrLanguage::default()).unwrap();
         let content = String::from_utf8(converted.files[0].bytes.clone()).unwrap();
         assert_eq!(
             content,
@@ -1390,7 +1607,7 @@ Baris\line dua\par
     #[test]
     fn extracts_tables_and_reports_skipped_images() {
         let rtf = br"{\rtf1\ansi Halo\par{\pict\pngblip 89504e47}\trowd\pard\intbl A\cell B\cell\row\pard\intbl 1\cell 2\cell\row\pard Selesai\par}";
-        let converted = convert(rtf).unwrap();
+        let converted = convert(rtf, OcrLanguage::default()).unwrap();
         let content = String::from_utf8(converted.files[0].bytes.clone()).unwrap();
         assert_eq!(
             content,
@@ -1408,7 +1625,7 @@ Baris\line dua\par
     #[test]
     fn extracts_headers_and_footers() {
         let rtf = br"{\rtf1\ansi Isi\par{\header Halaman\par}{\headerr Halaman\par}{\footer Rahasia\par}}";
-        let converted = convert(rtf).unwrap();
+        let converted = convert(rtf, OcrLanguage::default()).unwrap();
         let content = String::from_utf8(converted.files[0].bytes.clone()).unwrap();
         assert_eq!(
             content,
@@ -1426,9 +1643,25 @@ Baris\line dua\par
     }
 
     #[test]
+    fn warns_about_invalid_embedded_objects() {
+        let rtf = br"{\rtf1\ansi Sebelum {\object\objemb{\*\objclass Package}{\*\objdata 01050000}}Sesudah\par}";
+        let converted = convert(rtf, OcrLanguage::default()).unwrap();
+        let content = String::from_utf8(converted.files[0].bytes.clone()).unwrap();
+        assert_eq!(content, "Sebelum Sesudah\n");
+        assert!(
+            converted
+                .warnings
+                .iter()
+                .any(|warning| warning.code == "OBJECTS_NOT_EXTRACTED"),
+            "{:?}",
+            converted.warnings
+        );
+    }
+
+    #[test]
     fn warns_about_merged_table_cells() {
         let rtf = br"{\rtf1\ansi\trowd\clmgf\cellx100\clmrg\cellx200\pard\intbl Total\cell\cell\row\pard\intbl A\cell 1\cell\row}";
-        let converted = convert(rtf).unwrap();
+        let converted = convert(rtf, OcrLanguage::default()).unwrap();
         let content = String::from_utf8(converted.files[0].bytes.clone()).unwrap();
         assert_eq!(content, "| Total |  |\n| --- | --- |\n| A | 1 |\n");
         assert!(
@@ -1444,7 +1677,7 @@ Baris\line dua\par
     #[test]
     fn keeps_fallback_list_numbering() {
         let rtf = br"{\rtf1\ansi\pard\ls1\ilvl0 Butir satu\par}";
-        let converted = convert(rtf).unwrap();
+        let converted = convert(rtf, OcrLanguage::default()).unwrap();
         let content = String::from_utf8(converted.files[0].bytes.clone()).unwrap();
         assert_eq!(content, "1. Butir satu\n");
         assert!(
@@ -1460,11 +1693,11 @@ Baris\line dua\par
     #[test]
     fn rejects_files_without_a_header() {
         assert!(matches!(
-            convert(b"just text"),
+            convert(b"just text", OcrLanguage::default()),
             Err(ConvertError::InvalidRtf { .. })
         ));
         assert!(matches!(
-            convert(br"{\rtf1 open"),
+            convert(br"{\rtf1 open", OcrLanguage::default()),
             Err(ConvertError::InvalidRtf { .. })
         ));
     }

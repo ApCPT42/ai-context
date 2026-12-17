@@ -324,6 +324,64 @@ fn real_odt_headers_and_footers_are_extracted() {
 }
 
 #[test]
+fn real_rtf_embedded_objects_are_extracted() {
+    let root = TempRoot::new("real-rtf-embedded");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("embedded_objects.rtf");
+    let source = root.file("objek.rtf", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-rtf-embedded",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Laporan dengan objek tertanam"), "{content}");
+    assert!(
+        content.contains("Embedded file: object-1.bin ([converted](embedded/1/tables/Data.csv), [original](embeddings/object-1.bin))"),
+        "{content}"
+    );
+    let table = fs::read_to_string(outcome.package_dir.join("embedded/1/tables/Data.csv")).unwrap();
+    assert!(table.contains("Kode,Nilai"), "{table}");
+    assert!(table.contains("A,10"), "{table}");
+    assert!(table.contains("B,20"), "{table}");
+    assert!(outcome.package_dir.join("embeddings/object-1.bin").is_file());
+    let metadata = fs::read_to_string(outcome.package_dir.join("metadata/embeddings.json")).unwrap();
+    assert!(metadata.contains("\"prog_id\": \"Excel.Sheet.12\""), "{metadata}");
+    assert!(metadata.contains("\"converted\": true"), "{metadata}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial, "{:?}", manifest.warnings);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "IMAGES_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(
+        !manifest.warnings.iter().any(|warning| {
+            warning.code == "OBJECTS_NOT_EXTRACTED"
+                || warning.code == "EMBEDDED_OBJECTS_SKIPPED"
+                || warning.code == "EMBEDDED_OBJECTS_NOT_CONVERTED"
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(
+        readme.contains("Embedded files extracted: 1 (converted: 1)."),
+        "{readme}"
+    );
+}
+
+#[test]
 fn rtf_headers_and_footers_are_extracted() {
     let root = TempRoot::new("rtf-header-footer");
     let output = root.output();

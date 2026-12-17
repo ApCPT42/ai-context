@@ -1,9 +1,9 @@
 # Batas konversi File Conversion 4LLM
 
 Hasil uji nyata pada 14-15 Desember 2026 di Windows x64. File uji dibuat dengan
-python-docx, XlsxWriter, python-pptx, dan ekspor PDF LibreOffice. File uji
-objek tertanam juga dibuat dengan Word, PowerPoint 2007, dan LibreOffice. File
-uji header/footer dibuat dengan Word lalu dikonversi ke ODT dengan LibreOffice.
+python-docx, XlsxWriter, python-pptx, dan ekspor PDF LibreOffice. File uji objek tertanam juga dibuat dengan Word, PowerPoint 2007, dan LibreOffice. File
+uji header/footer dibuat dengan Word lalu dikonversi ke ODT dengan LibreOffice. File
+uji objek tertanam RTF dibuat dengan Word 2007 berisi objek Excel.
 Semua file memakai isi yang umum dipakai orang: heading, teks tebal/miring,
 daftar, tabel, gambar, angka, tanggal, formula, chart, dan catatan pembicara.
 
@@ -184,7 +184,10 @@ setiap paket.
   terpisah dan diberi peringatan `MERGED_CELLS_FLATTENED`.
 - Header dan footer dari `header*`/`footer*` diekstrak ke bagian `## Header`
   dan `## Footer`. Header/footer yang identik hanya ditulis sekali.
-- Objek tertanam belum diekstrak. Peringatan: `OBJECTS_NOT_EXTRACTED`.
+- Objek tertanam OLE dibaca dari `objdata`, disimpan ke `embeddings/`,
+  dicatat di `metadata/embeddings.json`, dan dikonversi ke `embedded/<n>/`
+  bila formatnya didukung. Objek yang datanya hilang atau rusak memberi
+  peringatan `OBJECTS_NOT_EXTRACTED`.
 
 ## Batas ODT
 
@@ -334,3 +337,7 @@ setiap paket.
   `## Footer`, termasuk tabel dan gambar, dengan ringkasan jumlah header dan
   footer. Header/footer yang identik hanya ditulis sekali. Sebelumnya bagian
   ini dibuang tanpa peringatan.
+- Objek tertanam RTF sekarang diekstrak dari data OLE `objdata` ke
+  `embeddings/` dan `embedded/<n>/` bila formatnya didukung, termasuk objek
+  Excel nyata dari Word. Sebelumnya hanya ada peringatan
+  `OBJECTS_NOT_EXTRACTED` dan isi objek hilang.
