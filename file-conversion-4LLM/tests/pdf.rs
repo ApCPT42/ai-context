@@ -158,6 +158,29 @@ fn build_pdf_with_table() -> Vec<u8> {
     ])
 }
 
+fn build_pdf_with_column_text(columns: &[(&[&str], f32)]) -> Vec<u8> {
+    let mut stream = String::from("BT /F1 10 Tf\n");
+    for (lines, x) in columns {
+        for (row, line) in lines.iter().enumerate() {
+            let y = 720.0 - row as f32 * 14.0;
+            stream.push_str(&format!("1 0 0 1 {x} {y} Tm ({}) Tj\n", escape_pdf(line)));
+        }
+    }
+    stream.push_str("ET");
+    let content = stream.into_bytes();
+    let mut content_object = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+    content_object.extend_from_slice(&content);
+    content_object.extend_from_slice(b"\nendstream");
+    assemble_pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>".to_vec(),
+        content_object,
+    ])
+}
+
 fn build_pdf_with_large_image() -> Vec<u8> {
     let image = [0xFFu8, 0x00, 0x00];
     let content = b"BT /F1 14 Tf 72 720 Td (Halo besar) Tj ET q 8 0 0 8 72 680 cm /Im1 Do Q";
@@ -392,6 +415,95 @@ fn pdf_table_is_reconstructed_as_markdown() {
     );
     let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
     assert!(readme.contains("Tables reconstructed: 1."), "{readme}");
+}
+
+#[test]
+fn pdf_multi_column_text_is_not_turned_into_a_table() {
+    let two_columns = build_pdf_with_column_text(&[
+        (
+            &[
+                "Laporan tahunan ini memuat ringkasan",
+                "kegiatan utama perusahaan selama satu",
+                "tahun berjalan beserta rencana kerja",
+                "yang sudah disetujui oleh direksi.",
+            ],
+            60.0,
+        ),
+        (
+            &[
+                "Bagian kedua menjelaskan hasil usaha",
+                "dan perkembangan keuangan perusahaan",
+                "pada semester pertama tahun ini,",
+                "termasuk proyeksi untuk tahun depan.",
+            ],
+            330.0,
+        ),
+    ]);
+    let three_columns = build_pdf_with_column_text(&[
+        (
+            &[
+                "Laporan tahunan memuat",
+                "ringkasan kegiatan utama",
+                "perusahaan selama tahun",
+                "berjalan dengan baik,",
+                "kata direktur utama.",
+            ],
+            50.0,
+        ),
+        (
+            &[
+                "Pada bagian kedua dijelaskan",
+                "hasil usaha dan kondisi",
+                "keuangan perusahaan yang",
+                "dicatat pada semester",
+                "pertama tahun ini.",
+            ],
+            220.0,
+        ),
+        (
+            &[
+                "Rencana kerja berikutnya",
+                "juga dibahas secara",
+                "singkat termasuk target",
+                "penjualan dan investasi",
+                "untuk tahun depan.",
+            ],
+            390.0,
+        ),
+    ]);
+
+    for (tag, bytes, fragment) in [
+        ("two", two_columns, "Laporan tahunan ini memuat ringkasan"),
+        ("three", three_columns, "Laporan tahunan memuat"),
+    ] {
+        let root = TempRoot::new(&format!("columns-{tag}"));
+        let output = root.output();
+        let source = root.file("kolom.pdf", &bytes);
+        let outcome = convert(&ConvertRequest::new(
+            source.as_path(),
+            output.as_path(),
+            &format!("task-pdf-columns-{tag}"),
+        ))
+        .unwrap();
+
+        let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+        assert!(content.contains(fragment), "{tag}: {content}");
+        assert!(!content.contains("| --- |"), "{tag}: {content}");
+
+        let manifest = read_manifest(&outcome.package_dir);
+        assert!(
+            manifest.warnings.iter().any(|warning| {
+                warning.code == "LAYOUT_NOT_RECONSTRUCTED"
+                    && warning
+                        .message
+                        .contains("Layout and tables are not reconstructed")
+            }),
+            "{tag}: {:?}",
+            manifest.warnings
+        );
+        let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+        assert!(!readme.contains("Tables reconstructed:"), "{tag}: {readme}");
+    }
 }
 
 #[test]

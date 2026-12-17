@@ -28,6 +28,12 @@ const MAX_IMAGE_SIDE: u32 = 10_000;
 /// Largest page bitmap made for OCR or image encoding.
 const MAX_PAGE_RENDER_PIXELS: u64 = 6_000_000;
 const MAX_PAGE_RENDER_SIDE: u32 = 10_000;
+/// Smallest number of rows a block needs before it is treated as a table.
+const MIN_TABLE_ROWS: usize = 3;
+/// Longest table cell, in characters.
+const MAX_TABLE_CELL_CHARS: usize = 40;
+/// Most words in one table cell.
+const MAX_TABLE_CELL_WORDS: usize = 6;
 
 /// One process-wide engine. PDFium is not thread safe, so every call is
 /// serialized through this lock.
@@ -562,8 +568,51 @@ fn push_cell(cells: &mut Vec<PlacedCell>, text: &mut String, x0: f32, x1: f32) {
     }
 }
 
-/// Find runs of at least two consecutive lines with the same cell count and
-/// column edges. Each column may align by its left edge or its right edge.
+/// Reject blocks that look like multi-column running text. Lines of a column
+/// layout have short cells and aligned edges, just like a table, but they
+/// continue sentences: many cells start lowercase, end with a comma, or end
+/// with a full stop. Long cells also stay as text.
+fn block_looks_like_table(lines: &[LayoutLine]) -> bool {
+    let mut total = 0usize;
+    let mut alpha_cells = 0usize;
+    let mut lowercase_cells = 0usize;
+    let mut sentence_ends = 0usize;
+    for line in lines {
+        for cell in &line.cells {
+            let text = cell.text.trim();
+            if text.chars().count() > MAX_TABLE_CELL_CHARS
+                || text.split_whitespace().count() > MAX_TABLE_CELL_WORDS
+            {
+                return false;
+            }
+            total += 1;
+            if let Some(first) = text.chars().next()
+                && first.is_alphabetic()
+            {
+                alpha_cells += 1;
+                if first.is_lowercase() {
+                    lowercase_cells += 1;
+                }
+            }
+            match text.chars().last() {
+                Some(',' | ';' | '-' | '\u{2013}' | '\u{2014}') => return false,
+                Some('.' | '!' | '?') => sentence_ends += 1,
+                _ => {}
+            }
+        }
+    }
+    if alpha_cells > 0 && lowercase_cells * 4 >= alpha_cells {
+        return false;
+    }
+    if total > 0 && sentence_ends * 4 >= total {
+        return false;
+    }
+    true
+}
+
+/// Find runs of at least three consecutive lines with the same cell count,
+/// column edges, and table-like cell text. Each column may align by its left
+/// edge or its right edge.
 fn find_table_blocks(lines: &[LayoutLine]) -> Vec<(usize, usize)> {
     let mut blocks = Vec::new();
     let mut index = 0usize;
@@ -626,21 +675,7 @@ fn find_table_blocks(lines: &[LayoutLine]) -> Vec<(usize, usize)> {
             end += 1;
         }
         let rows = end - index;
-        let accepted = if columns >= 3 {
-            rows >= 2
-        } else if columns == 2 {
-            // Two-column prose would otherwise look like a table: lines of a
-            // column layout have the same left edges. Short cells and three
-            // rows keep ordinary running text as text.
-            rows >= 3
-                && lines[index..end].iter().all(|line| {
-                    line.cells
-                        .iter()
-                        .all(|cell| cell.text.chars().count() <= 40)
-                })
-        } else {
-            false
-        };
+        let accepted = rows >= MIN_TABLE_ROWS && block_looks_like_table(&lines[index..end]);
         if accepted {
             blocks.push((index, end));
             index = end;
@@ -946,8 +981,12 @@ mod tests {
                 &[("Jakarta", 72.0, 111.0), ("10", 150.0, 162.0), ("120", 220.0, 236.0)],
                 684.0,
             ),
+            layout_line(
+                &[("Bandung", 72.0, 114.0), ("20", 150.0, 162.0), ("95", 220.0, 231.0)],
+                668.0,
+            ),
         ];
-        assert_eq!(find_table_blocks(&three_column_table), vec![(0, 2)]);
+        assert_eq!(find_table_blocks(&three_column_table), vec![(0, 3)]);
 
         let two_column_prose = vec![
             layout_line(
@@ -973,5 +1012,101 @@ mod tests {
             ),
         ];
         assert!(find_table_blocks(&two_column_prose).is_empty());
+    }
+
+    #[test]
+    fn rejects_short_blocks_multi_column_prose_and_long_cells() {
+        let two_row_table = vec![
+            layout_line(
+                &[("Kota", 72.0, 97.0), ("Q1", 150.0, 162.0), ("Nilai", 220.0, 246.0)],
+                700.0,
+            ),
+            layout_line(
+                &[("Jakarta", 72.0, 111.0), ("10", 150.0, 162.0), ("120", 220.0, 236.0)],
+                684.0,
+            ),
+        ];
+        assert!(find_table_blocks(&two_row_table).is_empty());
+
+        let two_column_prose = vec![
+            layout_line(
+                &[
+                    ("Laporan tahunan ini memuat", 60.0, 200.0),
+                    ("kegiatan utama perusahaan", 330.0, 470.0),
+                ],
+                700.0,
+            ),
+            layout_line(
+                &[
+                    ("selama satu tahun berjalan", 60.0, 200.0),
+                    ("beserta rencana kerja yang", 330.0, 470.0),
+                ],
+                684.0,
+            ),
+            layout_line(
+                &[
+                    ("sudah disetujui direksi.", 60.0, 200.0),
+                    ("termasuk proyeksi tahun.", 330.0, 470.0),
+                ],
+                668.0,
+            ),
+        ];
+        assert!(find_table_blocks(&two_column_prose).is_empty());
+
+        let three_column_prose = vec![
+            layout_line(
+                &[
+                    ("Laporan tahunan memuat", 50.0, 160.0),
+                    ("ringkasan kegiatan utama", 220.0, 330.0),
+                    ("perusahaan selama tahun", 390.0, 500.0),
+                ],
+                700.0,
+            ),
+            layout_line(
+                &[
+                    ("berjalan dengan baik,", 50.0, 160.0),
+                    ("hasil usaha dan kondisi", 220.0, 330.0),
+                    ("keuangan perusahaan yang", 390.0, 500.0),
+                ],
+                684.0,
+            ),
+            layout_line(
+                &[
+                    ("kata direktur utama.", 50.0, 160.0),
+                    ("dicatat pada semester", 220.0, 330.0),
+                    ("pertama tahun ini.", 390.0, 500.0),
+                ],
+                668.0,
+            ),
+        ];
+        assert!(find_table_blocks(&three_column_prose).is_empty());
+
+        let long_cells = vec![
+            layout_line(
+                &[
+                    ("Nama", 50.0, 90.0),
+                    ("Alamat kantor pusat perusahaan cabang Jakarta", 220.0, 480.0),
+                    ("Keterangan", 540.0, 620.0),
+                ],
+                700.0,
+            ),
+            layout_line(
+                &[
+                    ("Budi", 50.0, 80.0),
+                    ("Jalan Merdeka", 220.0, 300.0),
+                    ("Sudah diperiksa", 540.0, 650.0),
+                ],
+                684.0,
+            ),
+            layout_line(
+                &[
+                    ("Siti", 50.0, 80.0),
+                    ("Jalan Sudirman", 220.0, 310.0),
+                    ("Belum diperiksa", 540.0, 650.0),
+                ],
+                668.0,
+            ),
+        ];
+        assert!(find_table_blocks(&long_cells).is_empty());
     }
 }

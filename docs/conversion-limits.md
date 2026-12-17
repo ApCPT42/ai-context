@@ -52,13 +52,15 @@ setiap paket.
 - Ukuran gambar dicek dari metadata sebelum bitmap dibuat: maksimal 25 juta
   piksel dan 10.000 piksel per sisi. Bitmap halaman untuk OCR maksimal 6 juta
   piksel.
-- Tabel sederhana ditulis sebagai tabel Markdown. Tabel tiga kolom atau lebih
-  dikenali bila ada minimal dua baris berurutan dengan jumlah sel sama dan tepi
-  kolom sejajar. Tabel dua kolom butuh minimal tiga baris dan sel pendek (maksimal
-  40 karakter) agar teks dua kolom tidak berubah menjadi tabel. Sel yang
-  terbungkus ke beberapa baris, sel gabungan, dan tata letak kolom bertingkat
-  tidak dipertahankan. Teks halaman lain tetap ditulis. Peringatan:
-  `LAYOUT_NOT_RECONSTRUCTED`.
+- Tabel sederhana ditulis sebagai tabel Markdown. Tabel dikenali bila ada
+  minimal tiga baris berurutan dengan jumlah sel sama, tepi kolom sejajar, dan
+  setiap sel maksimal 40 karakter serta 6 kata. Blok ditolak bila ada sel yang
+  berakhir dengan koma, titik koma, atau tanda hubung, bila seperempat sel atau
+  lebih dimulai dengan huruf kecil, atau bila seperempat sel atau lebih berakhir
+  dengan titik, tanda tanya, atau tanda seru. Aturan ini mencegah teks dua atau
+  tiga kolom berubah menjadi tabel. Sel yang terbungkus ke beberapa baris, sel
+  gabungan, dan tata letak kolom bertingkat tidak dipertahankan. Teks halaman
+  lain tetap ditulis. Peringatan: `LAYOUT_NOT_RECONSTRUCTED`.
 - Halaman tanpa lapisan teks (scan) butuh paket OCR Windows yang terpasang.
 
 ## Batas HTML
@@ -276,3 +278,6 @@ setiap paket.
   Markdown. Sebelumnya chart hanya dihitung sebagai objek yang dilewati.
 - PDF sekarang menulis tabel sederhana sebagai tabel Markdown. Sebelumnya
   semua tabel menjadi satu baris teks.
+- Pengenalan tabel PDF sekarang lebih ketat: butuh minimal tiga baris, sel
+  pendek, dan tidak ada tanda teks berlanjut. Teks dua atau tiga kolom tidak
+  lagi berubah menjadi tabel Markdown.
