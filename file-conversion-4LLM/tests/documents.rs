@@ -290,6 +290,41 @@ fn docx_chart_fixture(include_chart_part: bool) -> Vec<u8> {
     package_bytes(&parts)
 }
 
+fn docx_with_chart_ex() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">
+<w:body>
+  <w:p><w:r><w:t>Laporan penjualan modern</w:t></w:r></w:p>
+  <w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Grafik"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:chart r:id="rId6"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+</w:body>
+</w:document>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId6" Type="http://schemas.microsoft.com/office/2014/relationships/chartEx" Target="charts/chartEx1.xml"/>
+</Relationships>"#;
+    let chart = r#"<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<cx:chartData>
+  <cx:data id="0">
+    <cx:strDim type="cat"><cx:f>Sheet1!$A$2:$A$4</cx:f><cx:lvl ptCount="3"><cx:pt idx="0">Q1</cx:pt><cx:pt idx="1">Q2</cx:pt><cx:pt idx="2">Q3</cx:pt></cx:lvl></cx:strDim>
+    <cx:numDim type="val"><cx:f>Sheet1!$B$2:$B$4</cx:f><cx:lvl ptCount="3" formatCode="General"><cx:pt idx="0">10</cx:pt><cx:pt idx="1">20</cx:pt><cx:pt idx="2">15</cx:pt></cx:lvl></cx:numDim>
+  </cx:data>
+</cx:chartData>
+<cx:chart>
+  <cx:title><cx:tx><cx:rich><a:p><a:r><a:t>Penjualan</a:t></a:r></a:p></cx:rich></cx:tx></cx:title>
+  <cx:plotArea><cx:plotAreaRegion>
+    <cx:series layoutId="waterfall">
+      <cx:tx><cx:txData><cx:f>Sheet1!$B$1</cx:f><cx:v>Nilai</cx:v></cx:txData></cx:tx>
+      <cx:dataId val="0"/>
+    </cx:series>
+  </cx:plotAreaRegion></cx:plotArea>
+</cx:chart>
+</cx:chartSpace>"#;
+
+    package_bytes(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+        ("word/charts/chartEx1.xml", chart.as_bytes()),
+    ])
+}
+
 fn pptx_with_chart() -> Vec<u8> {
     let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
@@ -849,6 +884,50 @@ fn docx_unreadable_chart_is_reported() {
         "{:?}",
         manifest.warnings
     );
+}
+
+#[test]
+fn docx_chart_ex_data_is_extracted() {
+    let root = TempRoot::new("docx-chart-ex");
+    let output = root.output();
+    let source = root.file("grafik-modern.docx", &docx_with_chart_ex());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-chart-ex",
+    ))
+    .unwrap();
+
+    let chart = fs::read_to_string(outcome.package_dir.join("charts/chart_1.json")).unwrap();
+    assert!(chart.contains("\"type\": \"waterfall\""), "{chart}");
+    assert!(chart.contains("\"title\": \"Penjualan\""), "{chart}");
+    assert!(chart.contains("\"name_ref\": \"Nilai\""), "{chart}");
+    assert!(chart.contains("\"Q1\""), "{chart}");
+    assert!(chart.contains("\"Q2\""), "{chart}");
+    assert!(chart.contains("\"20\""), "{chart}");
+    assert!(!chart.contains("General"), "{chart}");
+    assert!(!chart.contains("\"series\": []"), "{chart}");
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Laporan penjualan modern"), "{content}");
+    assert!(
+        content.contains("Chart: Penjualan ([data](charts/chart_1.json))"),
+        "{content}"
+    );
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "CHART_RENDER_UNAVAILABLE"),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(!manifest.warnings.iter().any(|warning| {
+        warning.code == "CHARTS_NOT_EXTRACTED" || warning.code == "EMBEDDED_OBJECTS_SKIPPED"
+    }));
 }
 
 #[test]

@@ -35,9 +35,10 @@ setiap paket.
   `<br>` dan sel dipisah `\|` (pipe yang di-escape). Struktur tabel bersarang
   tidak dipertahankan. Peringatan: `NESTED_TABLE_FLATTENED`.
 - Data chart disimpan di `charts/*.json`: tipe, judul, seri, kategori cached,
-  dan nilai cached. Gambar chart tidak dirender. Peringatan:
-  `CHART_RENDER_UNAVAILABLE`. Chart yang tidak dapat dibaca ditandai
-  `CHARTS_NOT_EXTRACTED`.
+  dan nilai cached. Chart modern Office 2016+ (`cx:chartSpace`: waterfall,
+  treemap, sunburst, funnel, box and whisker, histogram, Pareto) juga diekstrak.
+  Gambar chart tidak dirender. Peringatan: `CHART_RENDER_UNAVAILABLE`. Chart
+  yang tidak dapat dibaca ditandai `CHARTS_NOT_EXTRACTED`.
 - Macro dan objek tertanam tidak diekstrak. Peringatan: `MACROS_IGNORED` dan
   `EMBEDDED_OBJECTS_SKIPPED`.
 - Gambar disalin ke `images/`. Teks alternatif dipakai bila ada.
@@ -77,7 +78,8 @@ setiap paket.
 ## Batas XLSX
 
 - Data chart disimpan di `charts/*.json`, termasuk kategori dan nilai cached.
-  Gambar chart tidak dirender. Peringatan: `CHART_RENDER_UNAVAILABLE`.
+  Chart modern (`cx:chartSpace`) juga diekstrak. Gambar chart tidak dirender.
+  Peringatan: `CHART_RENDER_UNAVAILABLE`.
 - Formula memakai nilai cached di file. File yang tidak menyimpan nilai cached
   (misalnya hasil library) menampilkan `0`. Shared formula diisi dari sel
   induknya dengan referensi relatif yang digeser. Jika sel induk tidak ada,
@@ -119,8 +121,8 @@ setiap paket.
 ## Batas PPTX
 
 - Data chart disimpan di `charts/*.json`: tipe, judul, seri, kategori cached,
-  dan nilai cached. Gambar chart tidak dirender. Peringatan:
-  `CHART_RENDER_UNAVAILABLE`.
+  dan nilai cached. Chart modern Office 2016+ (`cx:chartSpace`) juga diekstrak.
+  Gambar chart tidak dirender. Peringatan: `CHART_RENDER_UNAVAILABLE`.
 - Chart yang tidak dapat dibaca ditandai `CHARTS_NOT_EXTRACTED`. Teks di slide
   tetap ada.
 - Komentar slide legacy dan modern diekstrak ke bagian `### Comments`.
@@ -281,3 +283,5 @@ setiap paket.
 - Pengenalan tabel PDF sekarang lebih ketat: butuh minimal tiga baris, sel
   pendek, dan tidak ada tanda teks berlanjut. Teks dua atau tiga kolom tidak
   lagi berubah menjadi tabel Markdown.
+- Chart modern Office 2016+ (`cx:chartSpace`) di DOCX, PPTX, dan XLSX sekarang
+  diekstrak ke `charts/*.json`. Sebelumnya chart tersimpan kosong tanpa seri.
