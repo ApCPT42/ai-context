@@ -1,13 +1,15 @@
+use std::cmp::Ordering;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
 use pdfium_render::prelude::{
-    PdfDocument, PdfPage, PdfPageImageObject, PdfPageObjectsCommon, PdfRenderConfig, Pdfium,
+    PdfDocument, PdfPage, PdfPageImageObject, PdfPageObjectsCommon, PdfPageText, PdfRenderConfig,
+    Pdfium,
 };
 use serde_json::{Value, json};
 
-use crate::converters::{Converted, OutputFile, artifact, warning};
+use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
 use crate::error::ConvertError;
 use crate::manifest::OcrLanguage;
 use crate::ocr::Recognizer;
@@ -70,6 +72,7 @@ pub(crate) fn convert(
     let mut ocr_empty: Vec<usize> = Vec::new();
     let mut ocr_failed: Vec<String> = Vec::new();
     let mut ocr_unavailable: Vec<usize> = Vec::new();
+    let mut tables = 0usize;
 
     for index in pages.as_range() {
         let number = index as usize + 1;
@@ -104,7 +107,12 @@ pub(crate) fn convert(
                 let value = normalize_text(&text.all());
                 if !value.is_empty() {
                     with_text += 1;
-                    blocks.push(format!("## Page {number}\n\n{value}"));
+                    let (page_text, page_tables) = match reconstruct_tables(&text) {
+                        Some((rebuilt, count)) => (rebuilt, count),
+                        None => (value, 0),
+                    };
+                    tables += page_tables;
+                    blocks.push(format!("## Page {number}\n\n{page_text}"));
                     continue;
                 }
                 if objects_on_page == 0 {
@@ -217,10 +225,14 @@ pub(crate) fn convert(
         };
         warnings.push(warning("NO_TEXT", &message));
     }
-    warnings.push(warning(
-        "LAYOUT_NOT_RECONSTRUCTED",
-        "Layout and tables are not reconstructed; page text is kept.",
-    ));
+    let layout_message = if tables > 0 {
+        format!(
+            "{tables} simple table(s) were written as Markdown tables. Complex layout, merged cells, and multi-line cells are not reconstructed."
+        )
+    } else {
+        "Layout and tables are not reconstructed; page text is kept.".to_string()
+    };
+    warnings.push(warning("LAYOUT_NOT_RECONSTRUCTED", &layout_message));
 
     let mut content = if blocks.is_empty() {
         String::new()
@@ -263,7 +275,15 @@ pub(crate) fn convert(
     if images_failed > 0 {
         summary.push(format!("Images not extracted: {images_failed}."));
     }
-    summary.push("Layout and tables are not reconstructed; page text is kept.".to_string());
+    if tables > 0 {
+        summary.push(format!("Tables reconstructed: {tables}."));
+        summary.push(
+            "Simple tables are written as Markdown; complex layout is not reconstructed."
+                .to_string(),
+        );
+    } else {
+        summary.push("Layout and tables are not reconstructed; page text is kept.".to_string());
+    }
 
     let mut files = vec![OutputFile {
         path: "content.md".to_string(),
@@ -297,6 +317,338 @@ pub(crate) fn convert(
         warnings,
         summary,
     })
+}
+
+/// One character on a PDF page with its box in page points.
+struct PlacedChar {
+    ch: char,
+    x0: f32,
+    x1: f32,
+    center_y: f32,
+    size: f32,
+}
+
+/// One cell of a visual line, positioned by its left and right edges.
+#[derive(Clone)]
+struct PlacedCell {
+    text: String,
+    x0: f32,
+    x1: f32,
+}
+
+struct LayoutLine {
+    chars: Vec<PlacedChar>,
+    cells: Vec<PlacedCell>,
+    center_y: f32,
+    size: f32,
+}
+
+/// Rebuild a page with simple tables as Markdown tables. Lines in each table
+/// must share column edges across at least two rows. Pages without such a
+/// table return `None`, so their text stays exactly as PDFium returned it.
+fn reconstruct_tables(text: &PdfPageText<'_>) -> Option<(String, usize)> {
+    let mut placed: Vec<PlacedChar> = Vec::new();
+    for character in text.chars().iter() {
+        let Some(ch) = character.unicode_char() else {
+            continue;
+        };
+        if matches!(ch, '\r' | '\n' | '\0') {
+            continue;
+        }
+        let Ok(bounds) = character.loose_bounds() else {
+            return None;
+        };
+        let x0 = bounds.left().value;
+        let x1 = bounds.right().value;
+        let y0 = bounds.bottom().value;
+        let y1 = bounds.top().value;
+        if ![x0, x1, y0, y1].iter().all(|value| value.is_finite()) {
+            return None;
+        }
+        let size = character.scaled_font_size().value;
+        let size = if size.is_finite() && size > 0.0 {
+            size
+        } else {
+            (y1 - y0).max(1.0)
+        };
+        placed.push(PlacedChar {
+            ch,
+            x0: x0.min(x1),
+            x1: x0.max(x1),
+            center_y: (y0 + y1) / 2.0,
+            size,
+        });
+    }
+    if placed.is_empty() {
+        return None;
+    }
+
+    placed.sort_by(|a, b| {
+        b.center_y
+            .partial_cmp(&a.center_y)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| a.x0.partial_cmp(&b.x0).unwrap_or(Ordering::Equal))
+    });
+
+    let mut lines: Vec<LayoutLine> = Vec::new();
+    for character in placed {
+        let joining = lines.iter_mut().rev().find(|line| {
+            (character.center_y - line.center_y).abs()
+                <= 0.5 * line.size.max(character.size).max(2.0)
+        });
+        if let Some(line) = joining {
+            let count = line.chars.len() as f32;
+            line.center_y = (line.center_y * count + character.center_y) / (count + 1.0);
+            line.size = line.size.max(character.size);
+            line.chars.push(character);
+        } else {
+            let center_y = character.center_y;
+            let size = character.size;
+            lines.push(LayoutLine {
+                chars: vec![character],
+                cells: Vec::new(),
+                center_y,
+                size,
+            });
+        }
+    }
+    lines.sort_by(|a, b| {
+        b.center_y
+            .partial_cmp(&a.center_y)
+            .unwrap_or(Ordering::Equal)
+    });
+    for line in &mut lines {
+        line.chars
+            .sort_by(|a, b| a.x0.partial_cmp(&b.x0).unwrap_or(Ordering::Equal));
+        line.cells = line_cells(&line.chars, line.size);
+    }
+
+    let table_blocks = find_table_blocks(&lines);
+    if table_blocks.is_empty() {
+        return None;
+    }
+
+    let mut blocks: Vec<String> = Vec::new();
+    let mut paragraph: Vec<String> = Vec::new();
+    let mut previous_center: Option<f32> = None;
+    let mut previous_size = 10.0f32;
+    let mut table_index = 0usize;
+    let mut index = 0usize;
+    while index < lines.len() {
+        if table_index < table_blocks.len() && table_blocks[table_index].0 == index {
+            flush_paragraph(&mut blocks, &mut paragraph);
+            let (start, end) = table_blocks[table_index];
+            let rows: Vec<Vec<String>> = lines[start..end]
+                .iter()
+                .map(|line| line.cells.iter().map(|cell| cell.text.clone()).collect())
+                .collect();
+            blocks.push(markdown_table(&rows));
+            table_index += 1;
+            index = end;
+            previous_center = None;
+            continue;
+        }
+        let line = &lines[index];
+        let text = line_text(&line.chars, line.size);
+        if !text.is_empty() {
+            if let Some(previous) = previous_center
+                && previous - line.center_y > 1.7 * previous_size.max(line.size)
+            {
+                flush_paragraph(&mut blocks, &mut paragraph);
+            }
+            paragraph.push(text);
+            previous_center = Some(line.center_y);
+            previous_size = line.size;
+        }
+        index += 1;
+    }
+    flush_paragraph(&mut blocks, &mut paragraph);
+
+    let content = normalize_text(&blocks.join("\n\n"));
+    Some((content, table_blocks.len()))
+}
+
+fn flush_paragraph(blocks: &mut Vec<String>, paragraph: &mut Vec<String>) {
+    if !paragraph.is_empty() {
+        blocks.push(paragraph.join("\n"));
+        paragraph.clear();
+    }
+}
+
+fn clean_line(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Join the characters of one line and add a space where separate text
+/// objects leave a visible word gap without a space character.
+fn line_text(chars: &[PlacedChar], size: f32) -> String {
+    let word_gap = (size * 0.2).max(1.0);
+    let mut out = String::new();
+    let mut last_x1 = f32::NEG_INFINITY;
+    for character in chars {
+        if character.ch.is_whitespace() {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+            last_x1 = last_x1.max(character.x1);
+            continue;
+        }
+        if !out.is_empty() && character.x0 - last_x1 > word_gap && !out.ends_with(' ') {
+            out.push(' ');
+        }
+        out.push(character.ch);
+        last_x1 = last_x1.max(character.x1);
+    }
+    clean_line(&out)
+}
+
+/// Split one line into cells where a wide horizontal gap separates them.
+fn line_cells(chars: &[PlacedChar], size: f32) -> Vec<PlacedCell> {
+    let split_gap = (size * 1.0).max(6.0);
+    let word_gap = (size * 0.2).max(1.0);
+    let mut cells: Vec<PlacedCell> = Vec::new();
+    let mut text = String::new();
+    let mut start_x = 0.0f32;
+    let mut end_x = 0.0f32;
+    let mut last_x1 = f32::NEG_INFINITY;
+    let mut started = false;
+    for character in chars {
+        if character.ch.is_whitespace() {
+            if started && character.x0 - last_x1 > split_gap {
+                push_cell(&mut cells, &mut text, start_x, end_x);
+                started = false;
+            }
+            if started {
+                if !text.ends_with(' ') {
+                    text.push(' ');
+                }
+                end_x = end_x.max(character.x1);
+            }
+            last_x1 = last_x1.max(character.x1);
+            continue;
+        }
+        if started && character.x0 - last_x1 > split_gap {
+            push_cell(&mut cells, &mut text, start_x, end_x);
+            started = false;
+        }
+        if !started {
+            started = true;
+            start_x = character.x0;
+            end_x = character.x1;
+            last_x1 = character.x1;
+            text.push(character.ch);
+            continue;
+        }
+        if character.x0 - last_x1 > word_gap && !text.ends_with(' ') {
+            text.push(' ');
+        }
+        text.push(character.ch);
+        last_x1 = last_x1.max(character.x1);
+        end_x = end_x.max(character.x1);
+    }
+    push_cell(&mut cells, &mut text, start_x, end_x);
+    cells
+}
+
+fn push_cell(cells: &mut Vec<PlacedCell>, text: &mut String, x0: f32, x1: f32) {
+    let cleaned = clean_line(text);
+    text.clear();
+    if !cleaned.is_empty() {
+        cells.push(PlacedCell {
+            text: cleaned,
+            x0,
+            x1,
+        });
+    }
+}
+
+/// Find runs of at least two consecutive lines with the same cell count and
+/// column edges. Each column may align by its left edge or its right edge.
+fn find_table_blocks(lines: &[LayoutLine]) -> Vec<(usize, usize)> {
+    let mut blocks = Vec::new();
+    let mut index = 0usize;
+    while index < lines.len() {
+        let first = &lines[index];
+        if first.cells.len() < 2 {
+            index += 1;
+            continue;
+        }
+        let columns = first.cells.len();
+        let tolerance = (first.size * 0.8).clamp(4.0, 12.0);
+        let mut aligned_starts = vec![true; columns];
+        let mut aligned_ends = vec![true; columns];
+        let mut min_start: Vec<f32> = first.cells.iter().map(|cell| cell.x0).collect();
+        let mut max_start = min_start.clone();
+        let mut min_end: Vec<f32> = first.cells.iter().map(|cell| cell.x1).collect();
+        let mut max_end = min_end.clone();
+        let mut end = index + 1;
+        while end < lines.len() {
+            let line = &lines[end];
+            if line.cells.len() != columns {
+                break;
+            }
+            let mut next_starts = aligned_starts.clone();
+            let mut next_ends = aligned_ends.clone();
+            let mut start_ranges = Vec::with_capacity(columns);
+            let mut end_ranges = Vec::with_capacity(columns);
+            let mut ok = true;
+            for column in 0..columns {
+                let x0 = line.cells[column].x0;
+                let x1 = line.cells[column].x1;
+                let start_min = min_start[column].min(x0);
+                let start_max = max_start[column].max(x0);
+                let end_min = min_end[column].min(x1);
+                let end_max = max_end[column].max(x1);
+                let start_ok = aligned_starts[column] && start_max - start_min <= tolerance;
+                let end_ok = aligned_ends[column] && end_max - end_min <= tolerance;
+                if !start_ok && !end_ok {
+                    ok = false;
+                    break;
+                }
+                next_starts[column] = start_ok;
+                next_ends[column] = end_ok;
+                start_ranges.push((start_min, start_max));
+                end_ranges.push((end_min, end_max));
+            }
+            if !ok {
+                break;
+            }
+            aligned_starts = next_starts;
+            aligned_ends = next_ends;
+            for (column, (start_min, start_max)) in start_ranges.into_iter().enumerate() {
+                min_start[column] = start_min;
+                max_start[column] = start_max;
+            }
+            for (column, (end_min, end_max)) in end_ranges.into_iter().enumerate() {
+                min_end[column] = end_min;
+                max_end[column] = end_max;
+            }
+            end += 1;
+        }
+        let rows = end - index;
+        let accepted = if columns >= 3 {
+            rows >= 2
+        } else if columns == 2 {
+            // Two-column prose would otherwise look like a table: lines of a
+            // column layout have the same left edges. Short cells and three
+            // rows keep ordinary running text as text.
+            rows >= 3
+                && lines[index..end].iter().all(|line| {
+                    line.cells
+                        .iter()
+                        .all(|cell| cell.text.chars().count() <= 40)
+                })
+        } else {
+            false
+        };
+        if accepted {
+            blocks.push((index, end));
+            index = end;
+        } else {
+            index += 1;
+        }
+    }
+    blocks
 }
 
 /// Extract one embedded image. A JPEG stored as-is is copied directly; other
@@ -558,5 +910,68 @@ mod tests {
     fn lists_pages_with_a_limit() {
         let pages: Vec<usize> = (1..=25).collect();
         assert_eq!(page_list(&pages), "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 and 5 more");
+    }
+
+    fn layout_line(cells: &[(&str, f32, f32)], y: f32) -> LayoutLine {
+        LayoutLine {
+            chars: Vec::new(),
+            cells: cells
+                .iter()
+                .map(|(text, x0, x1)| PlacedCell {
+                    text: text.to_string(),
+                    x0: *x0,
+                    x1: *x1,
+                })
+                .collect(),
+            center_y: y,
+            size: 10.0,
+        }
+    }
+
+    #[test]
+    fn detects_tables_but_not_two_column_prose() {
+        let two_column_table = vec![
+            layout_line(&[("Nama", 72.0, 102.0), ("Nilai", 200.0, 226.0)], 700.0),
+            layout_line(&[("Jakarta", 72.0, 111.0), ("120", 200.0, 216.0)], 684.0),
+            layout_line(&[("Bandung", 72.0, 114.0), ("95", 200.0, 208.0)], 668.0),
+        ];
+        assert_eq!(find_table_blocks(&two_column_table), vec![(0, 3)]);
+
+        let three_column_table = vec![
+            layout_line(
+                &[("Kota", 72.0, 97.0), ("Q1", 150.0, 162.0), ("Nilai", 220.0, 246.0)],
+                700.0,
+            ),
+            layout_line(
+                &[("Jakarta", 72.0, 111.0), ("10", 150.0, 162.0), ("120", 220.0, 236.0)],
+                684.0,
+            ),
+        ];
+        assert_eq!(find_table_blocks(&three_column_table), vec![(0, 2)]);
+
+        let two_column_prose = vec![
+            layout_line(
+                &[
+                    ("Paragraf pertama pada kolom kiri ini cukup panjang", 72.0, 250.0),
+                    ("Paragraf kedua pada kolom kanan juga panjang", 300.0, 500.0),
+                ],
+                700.0,
+            ),
+            layout_line(
+                &[
+                    ("Lanjutan teks kolom kiri yang masih panjang", 72.0, 250.0),
+                    ("Lanjutan teks kolom kanan yang masih panjang", 300.0, 500.0),
+                ],
+                684.0,
+            ),
+            layout_line(
+                &[
+                    ("Baris terakhir kolom kiri yang panjang", 72.0, 250.0),
+                    ("Baris terakhir kolom kanan yang panjang", 300.0, 500.0),
+                ],
+                668.0,
+            ),
+        ];
+        assert!(find_table_blocks(&two_column_prose).is_empty());
     }
 }

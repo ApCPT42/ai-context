@@ -143,6 +143,21 @@ fn build_pdf_with_image() -> Vec<u8> {
     ])
 }
 
+fn build_pdf_with_table() -> Vec<u8> {
+    let content = b"BT /F1 10 Tf\n1 0 0 1 72 720 Tm (Laporan penjualan) Tj\n1 0 0 1 72 700 Tm (Wilayah) Tj\n1 0 0 1 200 700 Tm (Kuartal) Tj\n1 0 0 1 320 700 Tm (Nilai) Tj\n1 0 0 1 72 684 Tm (Jakarta) Tj\n1 0 0 1 200 684 Tm (Q1) Tj\n1 0 0 1 320 684 Tm (120) Tj\n1 0 0 1 72 668 Tm (Bandung) Tj\n1 0 0 1 200 668 Tm (Q2) Tj\n1 0 0 1 320 668 Tm (95) Tj\n1 0 0 1 72 640 Tm (Selesai) Tj\nET";
+    let mut content_object = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+    content_object.extend_from_slice(content);
+    content_object.extend_from_slice(b"\nendstream");
+    assemble_pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>".to_vec(),
+        content_object,
+    ])
+}
+
 fn build_pdf_with_large_image() -> Vec<u8> {
     let image = [0xFFu8, 0x00, 0x00];
     let content = b"BT /F1 14 Tf 72 720 Td (Halo besar) Tj ET q 8 0 0 8 72 680 cm /Im1 Do Q";
@@ -340,6 +355,43 @@ fn missing_chosen_ocr_pack_is_reported() {
     );
     assert!(manifest.warnings.iter().any(|item| item.code == "PAGE_NO_TEXT"));
     assert!(manifest.warnings.iter().any(|item| item.code == "NO_TEXT"));
+}
+
+#[test]
+fn pdf_table_is_reconstructed_as_markdown() {
+    let root = TempRoot::new("table");
+    let output = root.output();
+    let source = root.file("tabel.pdf", &build_pdf_with_table());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pdf-table",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Laporan penjualan"), "{content}");
+    assert!(
+        content.contains(
+            "| Wilayah | Kuartal | Nilai |\n| --- | --- | --- |\n| Jakarta | Q1 | 120 |\n| Bandung | Q2 | 95 |"
+        ),
+        "{content}"
+    );
+    assert!(content.contains("Selesai"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "LAYOUT_NOT_RECONSTRUCTED"
+                && warning.message.contains("1 simple table(s)")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Tables reconstructed: 1."), "{readme}");
 }
 
 #[test]

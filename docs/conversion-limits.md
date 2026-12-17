@@ -52,8 +52,12 @@ setiap paket.
 - Ukuran gambar dicek dari metadata sebelum bitmap dibuat: maksimal 25 juta
   piksel dan 10.000 piksel per sisi. Bitmap halaman untuk OCR maksimal 6 juta
   piksel.
-- Tata letak tabel dan kolom tidak dipertahankan. Sel tabel menjadi satu baris
-  teks, misalnya `Wilayah Kuartal Nilai`. Peringatan:
+- Tabel sederhana ditulis sebagai tabel Markdown. Tabel tiga kolom atau lebih
+  dikenali bila ada minimal dua baris berurutan dengan jumlah sel sama dan tepi
+  kolom sejajar. Tabel dua kolom butuh minimal tiga baris dan sel pendek (maksimal
+  40 karakter) agar teks dua kolom tidak berubah menjadi tabel. Sel yang
+  terbungkus ke beberapa baris, sel gabungan, dan tata letak kolom bertingkat
+  tidak dipertahankan. Teks halaman lain tetap ditulis. Peringatan:
   `LAYOUT_NOT_RECONSTRUCTED`.
 - Halaman tanpa lapisan teks (scan) butuh paket OCR Windows yang terpasang.
 
@@ -270,3 +274,5 @@ setiap paket.
   Sebelumnya aturan ini hanya memberi peringatan.
 - Data chart DOCX sekarang diekstrak ke `charts/*.json` dan ditautkan di
   Markdown. Sebelumnya chart hanya dihitung sebagai objek yang dilewati.
+- PDF sekarang menulis tabel sederhana sebagai tabel Markdown. Sebelumnya
+  semua tabel menjadi satu baris teks.
