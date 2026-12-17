@@ -15,7 +15,9 @@
 //! ├── tables/             # CSV, or a table from JSON/XML/XLSX/XLS sheets
 //! ├── metadata/           # JSON data, XML text, workbook inventory, formulas
 //! ├── images/             # images from DOCX, PPTX, XLSX, PDF, ODT, RTF, or HTML
-//! └── charts/             # chart data as JSON
+//! ├── charts/             # chart data as JSON
+//! ├── embeddings/         # original embedded objects from DOCX and PPTX
+//! └── embedded/           # converted embedded documents
 //! ```
 //!
 //! The source file is never modified. A package is written in a staging

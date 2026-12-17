@@ -5,13 +5,23 @@ use serde_json::json;
 use zip::ZipArchive;
 
 use super::charts::parse_chart;
+use super::embedded::{EmbeddedOutcome, EmbeddedStore};
 use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
 use crate::error::ConvertError;
+use crate::manifest::OcrLanguage;
 use crate::ooxml::{self, MediaOutcome, MediaStore};
 use crate::xmltree::{self, Element, Node};
 
 /// Convert one PPTX presentation into Markdown per slide, tables, and images.
-pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
+pub(crate) fn convert(bytes: &[u8], ocr_language: OcrLanguage) -> Result<Converted, ConvertError> {
+    convert_at_depth(bytes, ocr_language, 0)
+}
+
+pub(crate) fn convert_at_depth(
+    bytes: &[u8],
+    ocr_language: OcrLanguage,
+    depth: usize,
+) -> Result<Converted, ConvertError> {
     let mut zip = ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| invalid(&format!("file is not a readable ZIP archive: {error}")))?;
     let comment_parts: Vec<String> = zip
@@ -58,7 +68,9 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         chart_files: Vec::new(),
         chart_paths: Vec::new(),
         chart_failures: 0,
-        embedded: 0,
+        embedded: EmbeddedStore::default(),
+        ocr_language,
+        depth,
         merged_cells: false,
         missing_images: 0,
     };
@@ -149,15 +161,25 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             ),
         ));
     }
-    if renderer.embedded > 0 {
+    if renderer.embedded.skipped > 0 {
         warnings.push(warning(
             "EMBEDDED_OBJECTS_SKIPPED",
             &format!(
-                "{} embedded object(s) were not extracted.",
-                renderer.embedded
+                "{} embedded object(s) could not be extracted (missing part, unreadable data, or over the size or count limit).",
+                renderer.embedded.skipped
             ),
         ));
     }
+    if renderer.embedded.not_converted > 0 {
+        warnings.push(warning(
+            "EMBEDDED_OBJECTS_NOT_CONVERTED",
+            &format!(
+                "{} embedded file(s) were copied to embeddings/ but not converted to text.",
+                renderer.embedded.not_converted
+            ),
+        ));
+    }
+    warnings.extend(renderer.embedded.warnings.iter().cloned());
     if renderer.media.skipped > 0 {
         warnings.push(warning(
             "MEDIA_TYPE_SKIPPED",
@@ -290,6 +312,20 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     for path in &renderer.chart_paths {
         artifacts.push(artifact("chart", path));
     }
+    let embedded_metadata = renderer
+        .embedded
+        .metadata_file()
+        .map_err(|error| invalid(&error))?;
+    let embedded_summary = renderer.embedded.summary();
+    let has_embedded_metadata = embedded_metadata.is_some();
+    files.extend(renderer.embedded.files);
+    if let Some(file) = embedded_metadata {
+        files.push(file);
+    }
+    artifacts.extend(renderer.embedded.artifacts);
+    if has_embedded_metadata {
+        artifacts.push(artifact("embeddings", "metadata/embeddings.json"));
+    }
 
     if !text_found {
         warnings.push(warning(
@@ -317,6 +353,9 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     )];
     if comment_count > 0 {
         summary.push(format!("Slide comments extracted: {comment_count}."));
+    }
+    if let Some(line) = embedded_summary {
+        summary.push(line);
     }
 
     Ok(Converted {
@@ -353,7 +392,9 @@ struct Renderer {
     chart_files: Vec<OutputFile>,
     chart_paths: Vec<String>,
     chart_failures: usize,
-    embedded: usize,
+    embedded: EmbeddedStore,
+    ocr_language: OcrLanguage,
+    depth: usize,
     merged_cells: bool,
     missing_images: usize,
 }
@@ -384,7 +425,7 @@ impl Renderer {
                         self.tree(zip, part, choice, rels, slide)?;
                     }
                 }
-                "contentPart" | "oleObj" => self.embedded += 1,
+                "contentPart" | "oleObj" => self.embedded.skip(),
                 _ => {}
             }
         }
@@ -586,8 +627,29 @@ impl Renderer {
                 self.chart_failures += 1;
             }
         }
-        if find_element(frame, "oleObj").is_some() {
-            self.embedded += 1;
+        if let Some(ole) = find_element(frame, "oleObj") {
+            let rel_id = ole.attr("r:id").or_else(|| ole.attr_local("id"));
+            let prog_id = ole.attr("progId").or_else(|| ole.attr("ProgID"));
+            let target = rel_id
+                .and_then(|id| rels.get(id))
+                .and_then(|rel| ooxml::resolve_target(part, &rel.target));
+            match target {
+                Some(embedded_part) => {
+                    let ocr = self.ocr_language;
+                    let depth = self.depth;
+                    if let EmbeddedOutcome::Added { markdown } = self
+                        .embedded
+                        .add(zip, &embedded_part, prog_id, ocr, depth)
+                        .map_err(|error| invalid(&error))?
+                    {
+                        slide.blocks.push(markdown);
+                    }
+                }
+                None => self.embedded.skip(),
+            }
+            if let Some(picture) = find_element(ole, "pic") {
+                self.picture(zip, part, rels, picture, slide)?;
+            }
         }
         Ok(())
     }

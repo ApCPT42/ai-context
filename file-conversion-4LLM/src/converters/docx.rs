@@ -5,13 +5,23 @@ use serde_json::json;
 use zip::ZipArchive;
 
 use super::charts::parse_chart;
+use super::embedded::{EmbeddedOutcome, EmbeddedStore};
 use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
 use crate::error::ConvertError;
+use crate::manifest::OcrLanguage;
 use crate::ooxml::{self, MediaOutcome, MediaStore};
 use crate::xmltree::{self, Element, Node};
 
 /// Convert one DOCX document into Markdown, tables, and images.
-pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
+pub(crate) fn convert(bytes: &[u8], ocr_language: OcrLanguage) -> Result<Converted, ConvertError> {
+    convert_at_depth(bytes, ocr_language, 0)
+}
+
+pub(crate) fn convert_at_depth(
+    bytes: &[u8],
+    ocr_language: OcrLanguage,
+    depth: usize,
+) -> Result<Converted, ConvertError> {
     let mut zip = ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| invalid(&format!("file is not a readable ZIP archive: {error}")))?;
 
@@ -53,7 +63,9 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         chart_files: Vec::new(),
         chart_paths: Vec::new(),
         chart_failures: 0,
-        embedded: 0,
+        embedded: EmbeddedStore::default(),
+        ocr_language,
+        depth,
         missing_images: 0,
         merged_cells: false,
         nested_tables: 0,
@@ -76,15 +88,25 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             ),
         ));
     }
-    if renderer.embedded > 0 {
+    if renderer.embedded.skipped > 0 {
         warnings.push(warning(
             "EMBEDDED_OBJECTS_SKIPPED",
             &format!(
-                "{} embedded object(s) were not extracted; their surrounding text is kept.",
-                renderer.embedded
+                "{} embedded object(s) could not be extracted (missing part, unreadable data, or over the size or count limit); their surrounding text is kept.",
+                renderer.embedded.skipped
             ),
         ));
     }
+    if renderer.embedded.not_converted > 0 {
+        warnings.push(warning(
+            "EMBEDDED_OBJECTS_NOT_CONVERTED",
+            &format!(
+                "{} embedded file(s) were copied to embeddings/ but not converted to text.",
+                renderer.embedded.not_converted
+            ),
+        ));
+    }
+    warnings.extend(renderer.embedded.warnings.iter().cloned());
     if renderer.missing_images > 0 {
         warnings.push(warning(
             "IMAGE_NOT_EXTRACTED",
@@ -188,12 +210,22 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         .map(|file| file.path.clone())
         .collect();
     let charts_extracted = renderer.chart_paths.len();
+    let embedded_metadata = renderer
+        .embedded
+        .metadata_file()
+        .map_err(|error| invalid(&error))?;
+    let embedded_summary = renderer.embedded.summary();
+    let has_embedded_metadata = embedded_metadata.is_some();
     let mut files = vec![OutputFile {
         path: "content.md".to_string(),
         bytes: content.into_bytes(),
     }];
     files.extend(renderer.media.files);
     files.extend(renderer.chart_files);
+    files.extend(renderer.embedded.files);
+    if let Some(file) = embedded_metadata {
+        files.push(file);
+    }
 
     let mut artifacts = vec![artifact("content", "content.md")];
     for path in &images {
@@ -201,6 +233,10 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     }
     for path in &renderer.chart_paths {
         artifacts.push(artifact("chart", path));
+    }
+    artifacts.extend(renderer.embedded.artifacts);
+    if has_embedded_metadata {
+        artifacts.push(artifact("embeddings", "metadata/embeddings.json"));
     }
 
     let mut summary = vec![format!(
@@ -219,6 +255,9 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
     }
     if extracted_comments > 0 {
         summary.push(format!("Comments extracted: {extracted_comments}."));
+    }
+    if let Some(line) = embedded_summary {
+        summary.push(line);
     }
 
     Ok(Converted {
@@ -248,7 +287,9 @@ struct Renderer {
     chart_files: Vec<OutputFile>,
     chart_paths: Vec<String>,
     chart_failures: usize,
-    embedded: usize,
+    embedded: EmbeddedStore,
+    ocr_language: OcrLanguage,
+    depth: usize,
     missing_images: usize,
     merged_cells: bool,
     nested_tables: usize,
@@ -594,6 +635,8 @@ impl Renderer {
         let mut chart_id: Option<String> = None;
         let mut has_chart = false;
         let mut has_embedded = false;
+        let mut embedded_id: Option<String> = None;
+        let mut prog_id: Option<String> = None;
 
         drawing.walk(&mut |element| match element.name.as_str() {
             "chart" => {
@@ -602,7 +645,23 @@ impl Renderer {
                     chart_id = element.attr("id").map(str::to_string);
                 }
             }
-            "oleObject" | "objectEmbed" => has_embedded = true,
+            "OLEObject" | "oleObject" | "objectEmbed" => {
+                has_embedded = true;
+                if embedded_id.is_none() {
+                    embedded_id = element.attr("id").map(str::to_string);
+                }
+                if prog_id.is_none() {
+                    prog_id = element
+                        .attr("ProgID")
+                        .or_else(|| element.attr("progId"))
+                        .map(str::to_string);
+                }
+            }
+            "imagedata" => {
+                if embed.is_none() {
+                    embed = element.attr("id").map(str::to_string);
+                }
+            }
             "blip" => {
                 if embed.is_none() {
                     embed = element.attr("embed").map(str::to_string);
@@ -665,7 +724,27 @@ impl Renderer {
             }
         }
         if has_embedded {
-            self.embedded += 1;
+            let target = embedded_id
+                .as_deref()
+                .and_then(|id| self.rels.get(id))
+                .and_then(|rel| ooxml::resolve_target("word/document.xml", &rel.target));
+            match target {
+                Some(part) => {
+                    let ocr = self.ocr_language;
+                    let depth = self.depth;
+                    if let EmbeddedOutcome::Added { markdown } = self
+                        .embedded
+                        .add(zip, &part, prog_id.as_deref(), ocr, depth)
+                        .map_err(|error| invalid(&error))?
+                    {
+                        if !out.is_empty() && !out.ends_with(' ') && !out.ends_with('\n') {
+                            out.push(' ');
+                        }
+                        out.push_str(&markdown);
+                    }
+                }
+                None => self.embedded.skip(),
+            }
         }
 
         if let Some(id) = embed {
@@ -1105,7 +1184,9 @@ mod tests {
             chart_files: Vec::new(),
             chart_paths: Vec::new(),
             chart_failures: 0,
-            embedded: 0,
+            embedded: EmbeddedStore::default(),
+            ocr_language: OcrLanguage::Id,
+            depth: 0,
             missing_images: 0,
             merged_cells: false,
             nested_tables: 0,

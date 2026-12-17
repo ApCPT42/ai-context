@@ -39,8 +39,15 @@ setiap paket.
   treemap, sunburst, funnel, box and whisker, histogram, Pareto) juga diekstrak.
   Gambar chart tidak dirender. Peringatan: `CHART_RENDER_UNAVAILABLE`. Chart
   yang tidak dapat dibaca ditandai `CHARTS_NOT_EXTRACTED`.
-- Macro dan objek tertanam tidak diekstrak. Peringatan: `MACROS_IGNORED` dan
-  `EMBEDDED_OBJECTS_SKIPPED`.
+- Objek tertanam (OLE) disalin ke `embeddings/` dan dicatat di
+  `metadata/embeddings.json`. File yang didukung (DOCX, PPTX, XLSX, XLS, PDF,
+  ODT, RTF, teks, CSV, JSON, XML, HTML) dikonversi ke `embedded/<n>/` dan
+  ditautkan di Markdown. Konversi bersarang dibatasi satu tingkat. File yang
+  tidak bisa dikonversi tetap disalin dan memberi peringatan
+  `EMBEDDED_OBJECTS_NOT_CONVERTED`; objek yang hilang, rusak, atau melewati
+  batas 16 MiB per objek dan 50 objek per dokumen memberi peringatan
+  `EMBEDDED_OBJECTS_SKIPPED`. Macro tidak diekstrak. Peringatan:
+  `MACROS_IGNORED`.
 - Gambar disalin ke `images/`. Teks alternatif dipakai bila ada.
 
 ## Batas PDF
@@ -134,6 +141,12 @@ setiap paket.
   modern pada slide yang sama dilewati agar tidak dobel. Part komentar yang
   tidak terhubung atau tidak dikenali tetap memberi peringatan
   `COMMENTS_NOT_EXTRACTED`.
+- Objek tertanam (OLE) disalin ke `embeddings/` dan dicatat di
+  `metadata/embeddings.json`. File yang didukung dikonversi ke `embedded/<n>/`
+  dan ditautkan di Markdown; gambar pratinjau di dalam objek ikut diekstrak.
+  File yang tidak bisa dikonversi tetap disalin dan memberi peringatan
+  `EMBEDDED_OBJECTS_NOT_CONVERTED`; objek yang hilang, rusak, atau melewati
+  batas memberi peringatan `EMBEDDED_OBJECTS_SKIPPED`.
 - Teks, bullet, tabel, gambar, dan catatan pembicara diekstrak.
 - Satu file Markdown ditulis per slide di `slides/`.
 
@@ -285,3 +298,7 @@ setiap paket.
   lagi berubah menjadi tabel Markdown.
 - Chart modern Office 2016+ (`cx:chartSpace`) di DOCX, PPTX, dan XLSX sekarang
   diekstrak ke `charts/*.json`. Sebelumnya chart tersimpan kosong tanpa seri.
+- Objek tertanam DOCX dan PPTX sekarang disalin ke `embeddings/`, dicatat di
+  `metadata/embeddings.json`, dan dikonversi ke `embedded/<n>/` bila formatnya
+  didukung. Sebelumnya hanya ada peringatan `EMBEDDED_OBJECTS_SKIPPED` dan isi
+  objek hilang.

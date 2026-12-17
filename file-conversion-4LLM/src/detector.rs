@@ -69,7 +69,7 @@ pub fn is_supported_extension(extension: &str) -> bool {
     format_from_extension(&extension.to_ascii_lowercase()).is_some()
 }
 
-fn format_from_extension(extension: &str) -> Option<Format> {
+pub(crate) fn format_from_extension(extension: &str) -> Option<Format> {
     Some(match extension {
         "txt" => Format::Txt,
         "md" | "markdown" => Format::Md,

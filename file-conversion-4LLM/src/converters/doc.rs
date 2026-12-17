@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::converters::{Converted, warning};
 use crate::error::ConvertError;
+use crate::manifest::OcrLanguage;
 
 /// LibreOffice is not safe to run more than once against one user profile.
 static ENGINE_LOCK: Mutex<()> = Mutex::new(());
@@ -20,7 +21,7 @@ const OUTPUT_GRACE: Duration = Duration::from_secs(10);
 const OUTPUT_STABLE: Duration = Duration::from_millis(300);
 
 /// Convert one legacy DOC document by asking LibreOffice for a DOCX copy.
-pub(crate) fn convert(source: &Path) -> Result<Converted, ConvertError> {
+pub(crate) fn convert(source: &Path, ocr_language: OcrLanguage) -> Result<Converted, ConvertError> {
     let engine = find_engine().ok_or_else(|| ConvertError::DocEngineMissing {
         message: "LibreOffice was not found. Install LibreOffice, or save the file as .docx first."
             .to_string(),
@@ -169,7 +170,7 @@ pub(crate) fn convert(source: &Path) -> Result<Converted, ConvertError> {
     }
 
     let bytes = fs::read(&docx_path).map_err(|error| ConvertError::io(&docx_path, error))?;
-    let mut converted = super::docx::convert(&bytes)?;
+    let mut converted = super::docx::convert(&bytes, ocr_language)?;
     converted.summary.insert(
         0,
         "Converted from legacy DOC with LibreOffice.".to_string(),

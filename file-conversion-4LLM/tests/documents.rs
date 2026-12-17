@@ -361,6 +361,85 @@ fn pptx_with_chart() -> Vec<u8> {
     ])
 }
 
+fn embedded_xlsx() -> Vec<u8> {
+    let workbook = r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Data" sheetId="1" r:id="rId1"/></sheets></workbook>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#;
+    let sheet = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Kode</t></is></c><c r="B1" t="inlineStr"><is><t>Nilai</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>A</t></is></c><c r="B2"><v>10</v></c></row></sheetData></worksheet>"#;
+    package_bytes(&[
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/worksheets/sheet1.xml", sheet.as_bytes()),
+    ])
+}
+
+fn docx_with_embedded_xlsx() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+<w:body>
+  <w:p><w:r><w:t>Laporan dengan lampiran</w:t></w:r></w:p>
+  <w:p><w:r><w:object>
+    <v:shape id="_x0000_i1025" style="width:100pt;height:50pt"><v:imagedata r:id="rId8" o:title=""/></v:shape>
+    <o:OLEObject Type="Embed" ProgID="Excel.Sheet.12" ShapeID="_x0000_i1025" DrawAspect="Content" ObjectID="_1" r:id="rId7"/>
+  </w:object></w:r></w:p>
+</w:body>
+</w:document>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="embeddings/Microsoft_Excel_Worksheet1.xlsx"/>
+<Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/preview.png"/>
+</Relationships>"#;
+    let xlsx = embedded_xlsx();
+    package_bytes(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+        ("word/embeddings/Microsoft_Excel_Worksheet1.xlsx", &xlsx),
+        ("word/media/preview.png", png()),
+    ])
+}
+
+fn docx_with_embedded_binary() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:o="urn:schemas-microsoft-com:office:office">
+<w:body>
+  <w:p><w:r><w:t>Lampiran biner</w:t></w:r></w:p>
+  <w:p><w:r><w:object><o:OLEObject Type="Embed" ProgID="Package" r:id="rId7"/></w:object></w:r></w:p>
+</w:body>
+</w:document>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="embeddings/oleObject1.bin"/>
+</Relationships>"#;
+    package_bytes(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+        ("word/embeddings/oleObject1.bin", b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1fake-ole"),
+    ])
+}
+
+fn pptx_with_embedded_xlsx() -> Vec<u8> {
+    let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
+</p:presentation>"#;
+    let presentation_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>"#;
+    let slide = r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:cSld><p:spTree>
+  <p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>Lampiran</a:t></a:r></a:p></p:txBody></p:sp>
+  <p:graphicFrame><p:nvGraphicFramePr/><p:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/presentationml/2006/ole"><p:oleObj r:id="rId3" progId="Excel.Sheet.12"><p:embed/><p:pic><p:nvPicPr><p:cNvPr id="5" name="Pratinjau" descr="pratinjau"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rId4"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr/></p:pic></p:oleObj></a:graphicData></a:graphic></p:graphicFrame>
+</p:spTree></p:cSld>
+</p:sld>"#;
+    let slide_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject" Target="../embeddings/Microsoft_Excel_Worksheet1.xlsx"/>
+<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/preview.png"/>
+</Relationships>"#;
+    let xlsx = embedded_xlsx();
+    package_bytes(&[
+        ("ppt/presentation.xml", presentation.as_bytes()),
+        ("ppt/_rels/presentation.xml.rels", presentation_rels.as_bytes()),
+        ("ppt/slides/slide1.xml", slide.as_bytes()),
+        ("ppt/slides/_rels/slide1.xml.rels", slide_rels.as_bytes()),
+        ("ppt/embeddings/Microsoft_Excel_Worksheet1.xlsx", &xlsx),
+        ("ppt/media/preview.png", png()),
+    ])
+}
+
 fn pptx_with_comments() -> Vec<u8> {
     let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
@@ -1269,4 +1348,151 @@ fn html_without_text_is_partial() {
     let manifest = read_manifest(&outcome.package_dir);
     assert_eq!(manifest.status, Status::Partial);
     assert!(manifest.warnings.iter().any(|item| item.code == "NO_TEXT"));
+}
+
+#[test]
+fn docx_embedded_xlsx_is_extracted_and_converted() {
+    let root = TempRoot::new("docx-embedded");
+    let output = root.output();
+    let source = root.file("lampiran.docx", &docx_with_embedded_xlsx());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-embedded",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Laporan dengan lampiran"), "{content}");
+    assert!(content.contains("images/preview.png"), "{content}");
+    assert!(
+        content.contains("Embedded file: Microsoft_Excel_Worksheet1.xlsx ([converted](embedded/1/tables/Data.csv), [original](embeddings/Microsoft_Excel_Worksheet1.xlsx))"),
+        "{content}"
+    );
+
+    let table = fs::read_to_string(outcome.package_dir.join("embedded/1/tables/Data.csv")).unwrap();
+    assert!(table.contains("Kode,Nilai"), "{table}");
+    assert!(table.contains("A,10"), "{table}");
+    assert_eq!(
+        fs::read(outcome.package_dir.join("embeddings/Microsoft_Excel_Worksheet1.xlsx")).unwrap(),
+        embedded_xlsx()
+    );
+    let metadata = fs::read_to_string(outcome.package_dir.join("metadata/embeddings.json")).unwrap();
+    assert!(metadata.contains("\"converted\": true"), "{metadata}");
+    assert!(metadata.contains("\"prog_id\": \"Excel.Sheet.12\""), "{metadata}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    assert!(manifest
+        .artifacts
+        .iter()
+        .any(|item| item.kind == "embedded" && item.path == "embeddings/Microsoft_Excel_Worksheet1.xlsx"));
+    assert!(manifest
+        .artifacts
+        .iter()
+        .any(|item| item.kind == "table" && item.path == "embedded/1/tables/Data.csv"));
+    assert!(manifest
+        .artifacts
+        .iter()
+        .any(|item| item.kind == "embeddings" && item.path == "metadata/embeddings.json"));
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "EMBEDDED_OBJECTS_SKIPPED"
+                || warning.code == "EMBEDDED_OBJECTS_NOT_CONVERTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn pptx_embedded_xlsx_is_extracted_and_converted() {
+    let root = TempRoot::new("pptx-embedded");
+    let output = root.output();
+    let source = root.file("lampiran.pptx", &pptx_with_embedded_xlsx());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pptx-embedded",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("## Lampiran"), "{content}");
+    assert!(content.contains("![pratinjau](images/preview.png)"), "{content}");
+    assert!(
+        content.contains("Embedded file: Microsoft_Excel_Worksheet1.xlsx ([converted](embedded/1/tables/Data.csv), [original](embeddings/Microsoft_Excel_Worksheet1.xlsx))"),
+        "{content}"
+    );
+    let table = fs::read_to_string(outcome.package_dir.join("embedded/1/tables/Data.csv")).unwrap();
+    assert!(table.contains("Kode,Nilai"), "{table}");
+    assert!(table.contains("A,10"), "{table}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    assert!(manifest
+        .artifacts
+        .iter()
+        .any(|item| item.kind == "embedded" && item.path == "embeddings/Microsoft_Excel_Worksheet1.xlsx"));
+    assert!(manifest
+        .artifacts
+        .iter()
+        .any(|item| item.kind == "embeddings" && item.path == "metadata/embeddings.json"));
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "EMBEDDED_OBJECTS_SKIPPED"
+                || warning.code == "EMBEDDED_OBJECTS_NOT_CONVERTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn docx_embedded_binary_is_copied_with_warning() {
+    let root = TempRoot::new("docx-embedded-bin");
+    let output = root.output();
+    let source = root.file("lampiran-biner.docx", &docx_with_embedded_binary());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-embedded-bin",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(
+        content.contains("Embedded file: oleObject1.bin ([file](embeddings/oleObject1.bin))"),
+        "{content}"
+    );
+    assert_eq!(
+        fs::read(outcome.package_dir.join("embeddings/oleObject1.bin")).unwrap(),
+        b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1fake-ole"
+    );
+    let metadata = fs::read_to_string(outcome.package_dir.join("metadata/embeddings.json")).unwrap();
+    assert!(metadata.contains("\"converted\": false"), "{metadata}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "EMBEDDED_OBJECTS_NOT_CONVERTED"
+                && warning.message.contains("1 embedded file(s)")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "EMBEDDED_OBJECTS_SKIPPED"),
+        "{:?}",
+        manifest.warnings
+    );
 }

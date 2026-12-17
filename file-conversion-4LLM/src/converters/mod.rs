@@ -8,6 +8,7 @@ pub(crate) mod charts;
 pub(crate) mod csv;
 pub(crate) mod doc;
 pub(crate) mod docx;
+pub(crate) mod embedded;
 pub(crate) mod html;
 pub(crate) mod image;
 pub(crate) mod json;
