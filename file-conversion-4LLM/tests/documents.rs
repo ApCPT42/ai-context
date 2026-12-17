@@ -259,6 +259,62 @@ fn docx_with_adjacent_bold_and_italic_runs() -> Vec<u8> {
     package_bytes(&[("word/document.xml", document.as_bytes())])
 }
 
+fn docx_with_header_footer() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<w:body>
+  <w:p><w:r><w:t>Isi dokumen</w:t></w:r></w:p>
+  <w:sectPr>
+    <w:headerReference w:type="default" r:id="rIdHeader"/>
+    <w:footerReference w:type="default" r:id="rIdFooter"/>
+  </w:sectPr>
+</w:body>
+</w:document>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>
+<Relationship Id="rIdFooter" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>
+</Relationships>"#;
+    let header = r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">
+<w:p><w:r><w:t>Header Laporan</w:t></w:r></w:p>
+<w:p><w:r><w:t xml:space="preserve">Halaman </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Logo" descr="logo"/><a:graphic><a:graphicData><a:blip r:embed="rIdLogo"/></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+</w:hdr>"#;
+    let header_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rIdLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/header.png"/>
+</Relationships>"#;
+    let footer = r#"<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:tbl>
+  <w:tr><w:tc><w:p><w:r><w:t>Footer</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Rahasia</w:t></w:r></w:p></w:tc></w:tr>
+  <w:tr><w:tc><w:p><w:r><w:t>Halaman</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>2</w:t></w:r></w:p></w:tc></w:tr>
+</w:tbl>
+</w:ftr>"#;
+
+    package_bytes(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+        ("word/header1.xml", header.as_bytes()),
+        ("word/_rels/header1.xml.rels", header_rels.as_bytes()),
+        ("word/footer1.xml", footer.as_bytes()),
+        ("word/media/header.png", png()),
+    ])
+}
+
+fn docx_with_missing_header() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<w:body>
+  <w:p><w:r><w:t>Isi dokumen</w:t></w:r></w:p>
+  <w:sectPr><w:headerReference w:type="default" r:id="rIdHeader"/></w:sectPr>
+</w:body>
+</w:document>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rIdHeader" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>
+</Relationships>"#;
+
+    package_bytes(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+    ])
+}
+
 fn docx_with_chart() -> Vec<u8> {
     docx_chart_fixture(true)
 }
@@ -640,6 +696,111 @@ fn converts_docx_to_markdown_tables_and_images() {
     assert!(manifest.artifacts.iter().any(|item| item.kind == "image"));
     assert!(manifest.artifacts.iter().all(|item| !item.path.contains(':')));
     assert_eq!(fs::read(&source).unwrap(), bytes);
+}
+
+#[test]
+fn docx_headers_and_footers_are_extracted() {
+    let root = TempRoot::new("docx-header-footer");
+    let output = root.output();
+    let source = root.file("berheader.docx", &docx_with_header_footer());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-header-footer",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Isi dokumen"), "{content}");
+    assert!(
+        content.contains("## Header\n\nHeader Laporan\n\nHalaman 2\n\n![logo](images/header.png)"),
+        "{content}"
+    );
+    assert!(
+        content.contains("## Footer\n\n| Footer | Rahasia |\n| --- | --- |\n| Halaman | 2 |"),
+        "{content}"
+    );
+    assert!(!content.contains("PAGE"), "{content}");
+    assert_eq!(
+        fs::read(outcome.package_dir.join("images/header.png")).unwrap(),
+        png()
+    );
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(
+        readme.contains("Headers extracted: 1, footers extracted: 1."),
+        "{readme}"
+    );
+}
+
+#[test]
+fn docx_missing_header_part_is_reported() {
+    let root = TempRoot::new("docx-missing-header");
+    let output = root.output();
+    let source = root.file("rusak-header.docx", &docx_with_missing_header());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-missing-header",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Isi dokumen"), "{content}");
+    assert!(!content.contains("## Header"), "{content}");
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "HEADERS_FOOTERS_NOT_EXTRACTED"
+                && warning.message.contains("1 header/footer part(s)")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn real_docx_headers_and_footers_are_extracted() {
+    let root = TempRoot::new("real-docx-header-footer");
+    let output = root.output();
+    let source = root.file("header-footer.docx", &real_fixture("header_footer.docx"));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-docx-header-footer",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Laporan dengan header dan footer"), "{content}");
+    assert!(content.contains("Isi utama dokumen."), "{content}");
+    assert!(
+        content.contains("## Header\n\nHeader Word Nyata"),
+        "{content}"
+    );
+    assert!(
+        content.contains("## Footer\n\nFooter Word Nyata"),
+        "{content}"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "HEADERS_FOOTERS_NOT_EXTRACTED")
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(
+        readme.contains("Headers extracted: 1, footers extracted: 1."),
+        "{readme}"
+    );
 }
 
 #[test]

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 use serde_json::json;
@@ -56,6 +56,7 @@ pub(crate) fn convert_at_depth(
         comments,
         comment_numbers: HashMap::new(),
         comment_order: Vec::new(),
+        part: "word/document.xml".to_string(),
         media: MediaStore::default(),
         blocks: Vec::new(),
         paragraphs: 0,
@@ -71,6 +72,43 @@ pub(crate) fn convert_at_depth(
         nested_tables: 0,
     };
     renderer.container(&mut zip, body)?;
+    let header_parts = referenced_header_footer_parts(
+        body,
+        &renderer.rels,
+        "headerReference",
+        "/header",
+    );
+    let footer_parts = referenced_header_footer_parts(
+        body,
+        &renderer.rels,
+        "footerReference",
+        "/footer",
+    );
+    let mut header_blocks: Vec<String> = Vec::new();
+    let mut footer_blocks: Vec<String> = Vec::new();
+    let mut headers_extracted = 0usize;
+    let mut footers_extracted = 0usize;
+    let mut header_footer_failures = 0usize;
+    for part in &header_parts {
+        match renderer.render_part(&mut zip, part) {
+            Ok(blocks) if !blocks.is_empty() => {
+                headers_extracted += 1;
+                header_blocks.extend(blocks);
+            }
+            Ok(_) => {}
+            Err(_) => header_footer_failures += 1,
+        }
+    }
+    for part in &footer_parts {
+        match renderer.render_part(&mut zip, part) {
+            Ok(blocks) if !blocks.is_empty() => {
+                footers_extracted += 1;
+                footer_blocks.extend(blocks);
+            }
+            Ok(_) => {}
+            Err(_) => header_footer_failures += 1,
+        }
+    }
 
     let mut warnings = Vec::new();
     if !renderer.chart_paths.is_empty() {
@@ -140,6 +178,14 @@ pub(crate) fn convert_at_depth(
             ),
         ));
     }
+    if header_footer_failures > 0 {
+        warnings.push(warning(
+            "HEADERS_FOOTERS_NOT_EXTRACTED",
+            &format!(
+                "{header_footer_failures} header/footer part(s) could not be read; their text is missing."
+            ),
+        ));
+    }
     if macro_present {
         warnings.push(warning(
             "MACROS_IGNORED",
@@ -172,6 +218,20 @@ pub(crate) fn convert_at_depth(
     }
 
     let mut content = renderer.blocks.join("\n\n");
+    if !header_blocks.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str("## Header\n\n");
+        content.push_str(&header_blocks.join("\n\n"));
+    }
+    if !footer_blocks.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str("## Footer\n\n");
+        content.push_str(&footer_blocks.join("\n\n"));
+    }
     if !footnote_lines.is_empty() {
         if !content.is_empty() {
             content.push_str("\n\n");
@@ -256,6 +316,11 @@ pub(crate) fn convert_at_depth(
     if extracted_comments > 0 {
         summary.push(format!("Comments extracted: {extracted_comments}."));
     }
+    if !header_blocks.is_empty() || !footer_blocks.is_empty() {
+        summary.push(format!(
+            "Headers extracted: {headers_extracted}, footers extracted: {footers_extracted}."
+        ));
+    }
     if let Some(line) = embedded_summary {
         summary.push(line);
     }
@@ -269,6 +334,7 @@ pub(crate) fn convert_at_depth(
 }
 
 struct Renderer {
+    part: String,
     styles: HashMap<String, String>,
     style_numbering: HashMap<String, (String, usize)>,
     numbering: HashMap<String, Vec<bool>>,
@@ -506,6 +572,7 @@ impl Renderer {
     ) -> Result<(), ConvertError> {
         match element.name.as_str() {
             "pPr" | "rPr" | "tblPr" | "trPr" | "tcPr" | "sectPr" => return Ok(()),
+            "instrText" | "delInstrText" | "fldChar" => return Ok(()),
             "t" => out.push_str(&element.text()),
             "tab" => out.push('\t'),
             "br" | "cr" => out.push('\n'),
@@ -682,8 +749,7 @@ impl Renderer {
             let mut extracted = false;
             if let Some(id) = chart_id.as_deref()
                 && let Some(rel) = self.rels.get(id)
-                && let Some(chart_part) =
-                    ooxml::resolve_target("word/document.xml", &rel.target)
+                && let Some(chart_part) = ooxml::resolve_target(&self.part, &rel.target)
                 && let Some(xml) = ooxml::part_text(zip, &chart_part)
                     .map_err(|error| invalid(&error))?
                 && let Ok(info) = parse_chart(&xml)
@@ -727,7 +793,7 @@ impl Renderer {
             let target = embedded_id
                 .as_deref()
                 .and_then(|id| self.rels.get(id))
-                .and_then(|rel| ooxml::resolve_target("word/document.xml", &rel.target));
+                .and_then(|rel| ooxml::resolve_target(&self.part, &rel.target));
             match target {
                 Some(part) => {
                     let ocr = self.ocr_language;
@@ -752,7 +818,7 @@ impl Renderer {
             let target = self
                 .rels
                 .get(&id)
-                .and_then(|rel| ooxml::resolve_target("word/document.xml", &rel.target));
+                .and_then(|rel| ooxml::resolve_target(&self.part, &rel.target));
             let outcome = match target {
                 Some(part) => self.media.add(zip, &part).map_err(|error| invalid(&error))?,
                 None => MediaOutcome::Missing,
@@ -791,6 +857,34 @@ impl Renderer {
             out.push_str(&text);
         }
         Ok(())
+    }
+
+    /// Render one header or footer part with its own relationships, without
+    /// mixing its blocks into the document body.
+    fn render_part(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        part: &str,
+    ) -> Result<Vec<String>, ConvertError> {
+        let xml = ooxml::part_text(zip, part)
+            .map_err(|error| invalid(&error))?
+            .ok_or_else(|| invalid(&format!("{part} is missing")))?;
+        let root = xmltree::parse(&xml)
+            .map_err(|error| invalid(&format!("{part} is not valid XML: {error}")))?;
+        let container = root
+            .child("hdr")
+            .or_else(|| root.child("ftr"))
+            .unwrap_or(&root);
+        let rels = ooxml::relationships(zip, part).map_err(|error| invalid(&error))?;
+        let saved_part = std::mem::replace(&mut self.part, part.to_string());
+        let saved_rels = std::mem::replace(&mut self.rels, rels);
+        let saved_blocks = std::mem::take(&mut self.blocks);
+        let outcome = self.container(zip, container);
+        let blocks = std::mem::replace(&mut self.blocks, saved_blocks);
+        self.part = saved_part;
+        self.rels = saved_rels;
+        outcome?;
+        Ok(blocks)
     }
 
     /// Number a note the first time its reference appears. A repeated
@@ -856,6 +950,39 @@ impl Renderer {
 /// Stop expanding nested table structure beyond this depth. Deeper tables
 /// keep their text as one flattened line.
 const MAX_TABLE_DEPTH: usize = 8;
+
+/// Collect header or footer parts referenced by section properties, in
+/// document order, without duplicate parts.
+fn referenced_header_footer_parts(
+    body: &Element,
+    rels: &HashMap<String, ooxml::Relationship>,
+    reference: &str,
+    kind_suffix: &str,
+) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut seen = HashSet::new();
+    body.walk(&mut |element| {
+        if element.name != reference {
+            return;
+        }
+        let Some(id) = element.attr("id") else {
+            return;
+        };
+        let Some(rel) = rels.get(id) else {
+            return;
+        };
+        if !rel.kind.ends_with(kind_suffix) {
+            return;
+        }
+        let Some(part) = ooxml::resolve_target("word/document.xml", &rel.target) else {
+            return;
+        };
+        if seen.insert(part.clone()) {
+            parts.push(part);
+        }
+    });
+    parts
+}
 
 fn is_on(element: &Element) -> bool {
     match element.attr("val") {
@@ -1166,6 +1293,7 @@ mod tests {
         styles.insert("Heading2".to_string(), "heading 2".to_string());
         styles.insert("Title".to_string(), "Title".to_string());
         let renderer = Renderer {
+            part: "word/document.xml".to_string(),
             styles,
             style_numbering: HashMap::new(),
             numbering: HashMap::new(),

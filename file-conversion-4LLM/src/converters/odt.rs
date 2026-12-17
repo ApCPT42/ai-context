@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
 use zip::ZipArchive;
@@ -44,14 +44,17 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
 
     let mut list_styles = HashMap::new();
     collect_list_styles(&document, &mut list_styles);
-    if let Some(styles) = ooxml::part_text(&mut zip, "styles.xml").map_err(|error| invalid(&error))?
-        && let Ok(root) = xmltree::parse(&styles)
+    let styles_root = ooxml::part_text(&mut zip, "styles.xml")
+        .map_err(|error| invalid(&error))?
+        .and_then(|styles| xmltree::parse(&styles).ok());
+    if let Some(root) = &styles_root
         && let Some(document_styles) = root.child("document-styles")
     {
-        collect_list_styles(&document_styles, &mut list_styles);
+        collect_list_styles(document_styles, &mut list_styles);
     }
 
     let mut renderer = Renderer {
+        part: "content.xml".to_string(),
         media: MediaStore::default(),
         list_styles,
         blocks: Vec::new(),
@@ -66,6 +69,46 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         missing_images: 0,
     };
     renderer.blocks(&mut zip, text)?;
+    let mut header_blocks: Vec<String> = Vec::new();
+    let mut footer_blocks: Vec<String> = Vec::new();
+    let mut headers_extracted = 0usize;
+    let mut footers_extracted = 0usize;
+    let mut header_footer_failures = 0usize;
+    let mut seen_headers: HashSet<String> = HashSet::new();
+    let mut seen_footers: HashSet<String> = HashSet::new();
+    if let Some(root) = &styles_root
+        && let Some(master_styles) = root
+            .child("document-styles")
+            .and_then(|document_styles| document_styles.child("master-styles"))
+    {
+        for master in master_styles.children_named("master-page") {
+            for node in &master.children {
+                let Node::Element(element) = node else {
+                    continue;
+                };
+                let (target, seen, extracted) = match element.name.as_str() {
+                    "header" | "header-left" => {
+                        (&mut header_blocks, &mut seen_headers, &mut headers_extracted)
+                    }
+                    "footer" | "footer-left" => {
+                        (&mut footer_blocks, &mut seen_footers, &mut footers_extracted)
+                    }
+                    _ => continue,
+                };
+                match renderer.render_fragment(&mut zip, "styles.xml", element) {
+                    Ok(blocks) if !blocks.is_empty() => {
+                        let key = blocks.join("\n\n");
+                        if seen.insert(key) {
+                            *extracted += 1;
+                            target.extend(blocks);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(_) => header_footer_failures += 1,
+                }
+            }
+        }
+    }
 
     let mut warnings = Vec::new();
     if renderer.non_decimal_lists > 0 {
@@ -95,8 +138,30 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             ),
         ));
     }
+    if header_footer_failures > 0 {
+        warnings.push(warning(
+            "HEADERS_FOOTERS_NOT_EXTRACTED",
+            &format!(
+                "{header_footer_failures} header/footer section(s) could not be read; their text is missing."
+            ),
+        ));
+    }
 
     let mut content = renderer.blocks.join("\n\n");
+    if !header_blocks.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str("## Header\n\n");
+        content.push_str(&header_blocks.join("\n\n"));
+    }
+    if !footer_blocks.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n\n");
+        }
+        content.push_str("## Footer\n\n");
+        content.push_str(&footer_blocks.join("\n\n"));
+    }
     if !renderer.footnotes.is_empty() {
         if !content.is_empty() {
             content.push_str("\n\n");
@@ -181,6 +246,11 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             renderer.comments.len()
         ));
     }
+    if !header_blocks.is_empty() || !footer_blocks.is_empty() {
+        summary.push(format!(
+            "Headers extracted: {headers_extracted}, footers extracted: {footers_extracted}."
+        ));
+    }
 
     Ok(Converted {
         files,
@@ -237,6 +307,7 @@ fn collect_list_styles(document: &Element, styles: &mut HashMap<String, ListStyl
 }
 
 struct Renderer {
+    part: String,
     media: MediaStore,
     list_styles: HashMap<String, ListStyleInfo>,
     blocks: Vec<String>,
@@ -252,6 +323,21 @@ struct Renderer {
 }
 
 impl Renderer {
+    fn render_fragment(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        part: &str,
+        fragment: &Element,
+    ) -> Result<Vec<String>, ConvertError> {
+        let saved_part = std::mem::replace(&mut self.part, part.to_string());
+        let saved_blocks = std::mem::take(&mut self.blocks);
+        let outcome = self.blocks(zip, fragment);
+        let blocks = std::mem::replace(&mut self.blocks, saved_blocks);
+        self.part = saved_part;
+        outcome?;
+        Ok(blocks)
+    }
+
     fn blocks(
         &mut self,
         zip: &mut ZipArchive<Cursor<&[u8]>>,
@@ -628,7 +714,7 @@ impl Renderer {
             self.missing_images += 1;
             return Ok(None);
         };
-        let Some(part) = ooxml::resolve_target("content.xml", href) else {
+        let Some(part) = ooxml::resolve_target(&self.part, href) else {
             self.missing_images += 1;
             return Ok(None);
         };

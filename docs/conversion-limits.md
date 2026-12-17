@@ -2,9 +2,10 @@
 
 Hasil uji nyata pada 14-15 Desember 2026 di Windows x64. File uji dibuat dengan
 python-docx, XlsxWriter, python-pptx, dan ekspor PDF LibreOffice. File uji
-objek tertanam juga dibuat dengan Word, PowerPoint 2007, dan LibreOffice. Semua
-file memakai isi yang umum dipakai orang: heading, teks tebal/miring, daftar,
-tabel, gambar, angka, tanggal, formula, chart, dan catatan pembicara.
+objek tertanam juga dibuat dengan Word, PowerPoint 2007, dan LibreOffice. File
+uji header/footer dibuat dengan Word lalu dikonversi ke ODT dengan LibreOffice.
+Semua file memakai isi yang umum dipakai orang: heading, teks tebal/miring,
+daftar, tabel, gambar, angka, tanggal, formula, chart, dan catatan pembicara.
 
 ## Hasil uji
 
@@ -51,6 +52,11 @@ setiap paket.
   `MACROS_IGNORED`. Format objek dideteksi dari isi file, jadi `.bin` berisi
   PDF atau XLSX dan OLE gabungan dengan stream `CONTENTS`/`Package`/`Workbook`
   tetap dikonversi.
+- Header dan footer dari part yang dirujuk `w:headerReference` dan
+  `w:footerReference` diekstrak ke bagian `## Header` dan `## Footer`. Tabel,
+  gambar, dan tautan ikut diekstrak. Instruksi field kompleks (misalnya `PAGE`)
+  tidak ditulis; hanya hasil tampilannya. Part header/footer yang hilang atau
+  rusak memberi peringatan `HEADERS_FOOTERS_NOT_EXTRACTED`.
 - Gambar disalin ke `images/`. Teks alternatif dipakai bila ada.
 
 ## Batas PDF
@@ -192,6 +198,8 @@ setiap paket.
   hanya berisi isi komentar. Balasan thread ditulis sebagai komentar terpisah.
   Tanggal dan status selesai belum ditulis.
 - Gambar diekstrak ke `images/`; tabel menjadi tabel Markdown.
+- Header dan footer dari `style:master-page` di `styles.xml` diekstrak ke
+  bagian `## Header` dan `## Footer`. Tabel dan gambar ikut diekstrak.
 
 ## Batas gambar
 
@@ -312,3 +320,6 @@ setiap paket.
   `mc:Fallback` dan `vmlDrawing` ikut diekstrak; objek `.bin` berisi PDF/XLSX
   atau stream OLE gabungan (`CONTENTS`, `Package`, `Workbook`) dikenali dari
   isinya dan dikonversi.
+- Header dan footer DOCX dan ODT sekarang diekstrak ke bagian `## Header` dan
+  `## Footer`, termasuk tabel dan gambar. Instruksi field kompleks di DOCX
+  tidak lagi ditulis. Sebelumnya header/footer hilang tanpa peringatan.

@@ -114,6 +114,54 @@ fn odt() -> Vec<u8> {
     ])
 }
 
+fn odt_with_header_footer() -> Vec<u8> {
+    let content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+<office:body><office:text>
+  <text:h text:outline-level="1">Laporan</text:h>
+  <text:p>Isi dokumen</text:p>
+</office:text></office:body>
+</office:document-content>"#;
+    let styles = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-styles
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+  xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"
+  xmlns:xlink="http://www.w3.org/1999/xlink">
+<office:master-styles>
+  <style:master-page style:name="Standard">
+    <style:header>
+      <text:p>Header ODT</text:p>
+      <text:p>Halaman <text:page-number text:select-page="current">1</text:page-number></text:p>
+      <text:p><draw:frame><draw:image xlink:href="Pictures/header.png" draw:name="logo-header"/></draw:frame></text:p>
+    </style:header>
+    <style:footer>
+      <table:table>
+        <table:table-row>
+          <table:table-cell><text:p>Footer</text:p></table:table-cell>
+          <table:table-cell><text:p>Rahasia</text:p></table:table-cell>
+        </table:table-row>
+      </table:table>
+    </style:footer>
+  </style:master-page>
+</office:master-styles>
+</office:document-styles>"#;
+
+    package_bytes(&[
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.text",
+        ),
+        ("content.xml", content.as_bytes()),
+        ("styles.xml", styles.as_bytes()),
+        ("Pictures/header.png", png()),
+    ])
+}
+
 #[test]
 fn detects_rtf_and_odt_files() {
     let root = TempRoot::new("detect");
@@ -192,6 +240,87 @@ fn converts_odt_headings_lists_tables_and_images() {
     assert_eq!(manifest.artifacts[1].kind, "image");
     assert_eq!(manifest.artifacts[1].path, "images/grafik.png");
     assert_eq!(fs::read(&source).unwrap(), bytes);
+}
+
+#[test]
+fn odt_headers_and_footers_are_extracted() {
+    let root = TempRoot::new("odt-header-footer");
+    let output = root.output();
+    let source = root.file("berheader.odt", &odt_with_header_footer());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-odt-header-footer",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("# Laporan"), "{content}");
+    assert!(content.contains("Isi dokumen"), "{content}");
+    assert!(
+        content.contains("## Header\n\nHeader ODT\n\nHalaman 1\n\n![logo-header](images/header.png)"),
+        "{content}"
+    );
+    assert!(
+        content.contains("## Footer\n\n| Footer | Rahasia |\n| --- | --- |"),
+        "{content}"
+    );
+    assert_eq!(
+        fs::read(outcome.package_dir.join("images/header.png")).unwrap(),
+        png()
+    );
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(
+        readme.contains("Headers extracted: 1, footers extracted: 1."),
+        "{readme}"
+    );
+}
+
+#[test]
+fn real_odt_headers_and_footers_are_extracted() {
+    let root = TempRoot::new("real-odt-header-footer");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("header_footer.odt");
+    let source = root.file("header-footer.odt", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-odt-header-footer",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Laporan dengan header dan footer"), "{content}");
+    assert!(content.contains("Isi utama dokumen."), "{content}");
+    assert!(
+        content.contains("## Header\n\nHeader Word Nyata"),
+        "{content}"
+    );
+    assert!(
+        content.contains("## Footer\n\nFooter Word Nyata"),
+        "{content}"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "HEADERS_FOOTERS_NOT_EXTRACTED")
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(
+        readme.contains("Headers extracted: 1, footers extracted: 1."),
+        "{readme}"
+    );
 }
 
 #[test]
