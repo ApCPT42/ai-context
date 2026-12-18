@@ -742,17 +742,24 @@ fn walk_paragraph(
                 "br" => out.push('\n'),
                 "pPr" => {}
                 "r" => {
-                    let bold = child
-                        .child("rPr")
+                    let properties = child.child("rPr");
+                    let bold = properties
                         .and_then(|value| value.attr("b"))
-                        .is_some_and(|value| value == "1" || value == "true");
+                        .is_some_and(is_on);
+                    let italic = properties
+                        .and_then(|value| value.attr("i"))
+                        .is_some_and(is_on);
+                    let strike = properties
+                        .and_then(|value| value.attr("strike"))
+                        .is_some_and(|value| {
+                            !value.eq_ignore_ascii_case("noStrike")
+                                && !value.eq_ignore_ascii_case("none")
+                                && value != "0"
+                                && !value.eq_ignore_ascii_case("false")
+                        });
                     let mut inner = String::new();
                     walk_paragraph(zip, part, rels, child, &mut inner, media, missing_images)?;
-                    if bold && !inner.trim().is_empty() {
-                        out.push_str(&format!("**{}**", inner));
-                    } else {
-                        out.push_str(&inner);
-                    }
+                    out.push_str(&wrap_run(&inner, bold, italic, strike));
                 }
                 "pic" => {
                     let mut embed = None;
@@ -786,6 +793,37 @@ fn walk_paragraph(
         }
     }
     Ok(())
+}
+
+fn is_on(value: &str) -> bool {
+    value == "1" || value.eq_ignore_ascii_case("true")
+}
+
+/// Wrap the non-space core of a run with Markdown emphasis markers.
+fn wrap_run(inner: &str, bold: bool, italic: bool, strike: bool) -> String {
+    if (!bold && !italic && !strike) || inner.trim().is_empty() {
+        return inner.to_string();
+    }
+    let leading_len = inner.len() - inner.trim_start().len();
+    let rest = &inner[leading_len..];
+    let trailing_len = rest.len() - rest.trim_end().len();
+    let core = &rest[..rest.len() - trailing_len];
+    let mut text = core.to_string();
+    if italic {
+        text = format!("*{text}*");
+    }
+    if bold {
+        text = format!("**{text}**");
+    }
+    if strike {
+        text = format!("~~{text}~~");
+    }
+    format!(
+        "{}{}{}",
+        &inner[..leading_len],
+        text,
+        &rest[rest.len() - trailing_len..]
+    )
 }
 
 fn read_notes(

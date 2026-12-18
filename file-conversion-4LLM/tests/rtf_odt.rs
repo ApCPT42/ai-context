@@ -749,6 +749,80 @@ fn odt_ordered_list_numbering_is_kept() {
     );
 }
 
+fn odt_with_emphasis() -> Vec<u8> {
+    let content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"
+  xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0">
+<office:automatic-styles>
+  <style:style style:name="T1" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>
+  <style:style style:name="T2" style:family="text"><style:text-properties fo:font-style="italic"/></style:style>
+  <style:style style:name="T3" style:family="text" style:parent-style-name="T1"><style:text-properties style:text-line-through-style="solid"/></style:style>
+</office:automatic-styles>
+<office:body><office:text>
+  <text:p>Halo <text:span text:style-name="T1">tebal</text:span> dan <text:span text:style-name="T2">miring</text:span> serta <text:span text:style-name="T3">coret</text:span>.</text:p>
+  <text:p><text:span text:style-name="T1">tebal <text:span text:style-name="T2">miring</text:span></text:span></text:p>
+</office:text></office:body>
+</office:document-content>"#;
+    package_bytes(&[
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.text",
+        ),
+        ("content.xml", content.as_bytes()),
+    ])
+}
+
+#[test]
+fn odt_extracts_inline_emphasis() {
+    let root = TempRoot::new("odt-emphasis");
+    let output = root.output();
+    let source = root.file("format.odt", &odt_with_emphasis());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-odt-emphasis",
+    ))
+    .unwrap();
+
+    let markdown = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        markdown,
+        "Halo **tebal** dan *miring* serta ~~**coret**~~.\n\n**tebal *miring***\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+}
+
+#[test]
+fn real_odt_inline_formatting_is_extracted() {
+    let root = TempRoot::new("real-odt-formatting");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("odt_formatting.odt");
+    let source = root.file("format.odt", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-odt-formatting",
+    ))
+    .unwrap();
+
+    let markdown = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        markdown,
+        "Laporan format teks\n\n**Teks tebal** biasa *teks miring* dan ~~teks coret~~.\n\n***Tebal dan miring***\n\nSelesai.\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+}
+
 #[test]
 fn odt_extracts_footnotes_and_endnotes() {
     let root = TempRoot::new("odt-notes");

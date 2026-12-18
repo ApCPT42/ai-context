@@ -667,6 +667,78 @@ fn pptx() -> Vec<u8> {
     ])
 }
 
+fn pptx_with_emphasis() -> Vec<u8> {
+    let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
+</p:presentation>"#;
+    let presentation_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>"#;
+    let slide = r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<p:cSld><p:spTree>
+  <p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr><p:txBody>
+    <a:p><a:r><a:rPr b="1"/><a:t>Tebal</a:t></a:r><a:r><a:t xml:space="preserve"> biasa </a:t></a:r><a:r><a:rPr i="1"/><a:t>miring</a:t></a:r><a:r><a:t xml:space="preserve"> dan </a:t></a:r><a:r><a:rPr strike="sngStrike"/><a:t>coret</a:t></a:r><a:r><a:t>.</a:t></a:r></a:p>
+    <a:p><a:r><a:rPr b="1" i="1"/><a:t>Tebal dan miring</a:t></a:r></a:p>
+    <a:p><a:r><a:rPr b="1" strike="noStrike"/><a:t>Tanpa coret</a:t></a:r></a:p>
+  </p:txBody></p:sp>
+</p:spTree></p:cSld>
+</p:sld>"#;
+    package_bytes(&[
+        ("ppt/presentation.xml", presentation.as_bytes()),
+        ("ppt/_rels/presentation.xml.rels", presentation_rels.as_bytes()),
+        ("ppt/slides/slide1.xml", slide.as_bytes()),
+    ])
+}
+
+#[test]
+fn pptx_extracts_inline_emphasis() {
+    let root = TempRoot::new("pptx-emphasis");
+    let output = root.output();
+    let source = root.file("format.pptx", &pptx_with_emphasis());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pptx-emphasis",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(
+        content.contains("**Tebal** biasa *miring* dan ~~coret~~."),
+        "{content}"
+    );
+    assert!(content.contains("***Tebal dan miring***"), "{content}");
+    assert!(content.contains("**Tanpa coret**"), "{content}");
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+}
+
+#[test]
+fn real_pptx_inline_formatting_is_extracted() {
+    let root = TempRoot::new("real-pptx-formatting");
+    let output = root.output();
+    let source = root.file("format.pptx", &real_fixture("pptx_formatting.pptx"));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-pptx-formatting",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Laporan format teks"), "{content}");
+    assert!(
+        content.contains("**Teks tebal** biasa *teks miring*."),
+        "{content}"
+    );
+    assert!(content.contains("***Tebal dan miring***"), "{content}");
+    assert!(content.contains("Selesai."), "{content}");
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+}
+
 #[test]
 fn converts_docx_to_markdown_tables_and_images() {
     let root = TempRoot::new("docx");

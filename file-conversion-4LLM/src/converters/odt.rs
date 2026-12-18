@@ -44,6 +44,8 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
 
     let mut list_styles = HashMap::new();
     collect_list_styles(&document, &mut list_styles);
+    let mut text_styles = HashMap::new();
+    collect_text_styles(&document, &mut text_styles);
     let styles_root = ooxml::part_text(&mut zip, "styles.xml")
         .map_err(|error| invalid(&error))?
         .and_then(|styles| xmltree::parse(&styles).ok());
@@ -51,12 +53,14 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         && let Some(document_styles) = root.child("document-styles")
     {
         collect_list_styles(document_styles, &mut list_styles);
+        collect_text_styles(document_styles, &mut text_styles);
     }
 
     let mut renderer = Renderer {
         part: "content.xml".to_string(),
         media: MediaStore::default(),
         list_styles,
+        text_styles,
         blocks: Vec::new(),
         paragraphs: 0,
         headings: 0,
@@ -306,10 +310,130 @@ fn collect_list_styles(document: &Element, styles: &mut HashMap<String, ListStyl
     }
 }
 
+#[derive(Clone, Default)]
+struct TextStyle {
+    parent: Option<String>,
+    bold: Option<bool>,
+    italic: Option<bool>,
+    strike: Option<bool>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Emphasis {
+    bold: bool,
+    italic: bool,
+    strike: bool,
+}
+
+/// Collect character styles and their formatting properties by style name.
+fn collect_text_styles(document: &Element, styles: &mut HashMap<String, TextStyle>) {
+    for container in ["automatic-styles", "styles"] {
+        let Some(parent) = document.child(container) else {
+            continue;
+        };
+        for style in parent.children_named("style") {
+            let Some(name) = style.attr("name") else {
+                continue;
+            };
+            let mut info = TextStyle {
+                parent: style.attr("parent-style-name").map(str::to_string),
+                ..TextStyle::default()
+            };
+            if let Some(properties) = style.child("text-properties") {
+                if let Some(weight) = properties.attr("font-weight") {
+                    info.bold = Some(is_bold_weight(weight));
+                }
+                if let Some(value) = properties.attr("font-style") {
+                    info.italic = Some(
+                        value.eq_ignore_ascii_case("italic")
+                            || value.eq_ignore_ascii_case("oblique"),
+                    );
+                }
+                if let Some(value) = properties
+                    .attr("text-line-through-style")
+                    .or_else(|| properties.attr("text-line-through-type"))
+                {
+                    info.strike = Some(!value.eq_ignore_ascii_case("none"));
+                }
+            }
+            styles.insert(name.to_string(), info);
+        }
+    }
+}
+
+fn is_bold_weight(value: &str) -> bool {
+    if value.eq_ignore_ascii_case("bold") {
+        return true;
+    }
+    value
+        .parse::<u32>()
+        .is_ok_and(|weight| weight >= 600)
+}
+
+fn resolve_text_style(styles: &HashMap<String, TextStyle>, name: &str) -> TextStyle {
+    let mut chain: Vec<&TextStyle> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut current = Some(name.to_string());
+    while let Some(name) = current {
+        if !seen.insert(name.clone()) {
+            break;
+        }
+        let Some(style) = styles.get(&name) else {
+            break;
+        };
+        chain.push(style);
+        current = style.parent.clone();
+    }
+    let mut resolved = TextStyle::default();
+    for style in chain.iter().rev() {
+        if let Some(value) = style.bold {
+            resolved.bold = Some(value);
+        }
+        if let Some(value) = style.italic {
+            resolved.italic = Some(value);
+        }
+        if let Some(value) = style.strike {
+            resolved.strike = Some(value);
+        }
+    }
+    resolved
+}
+
+/// Wrap the non-space core of a run with the markers added by its span style.
+fn wrap_emphasis(text: &str, inherited: Emphasis, effective: Emphasis) -> String {
+    let bold = effective.bold && !inherited.bold;
+    let italic = effective.italic && !inherited.italic;
+    let strike = effective.strike && !inherited.strike;
+    if (!bold && !italic && !strike) || text.trim().is_empty() {
+        return text.to_string();
+    }
+    let leading_len = text.len() - text.trim_start().len();
+    let rest = &text[leading_len..];
+    let trailing_len = rest.len() - rest.trim_end().len();
+    let core = &rest[..rest.len() - trailing_len];
+    let mut wrapped = core.to_string();
+    if italic {
+        wrapped = format!("*{wrapped}*");
+    }
+    if bold {
+        wrapped = format!("**{wrapped}**");
+    }
+    if strike {
+        wrapped = format!("~~{wrapped}~~");
+    }
+    format!(
+        "{}{}{}",
+        &text[..leading_len],
+        wrapped,
+        &rest[rest.len() - trailing_len..]
+    )
+}
+
 struct Renderer {
     part: String,
     media: MediaStore,
     list_styles: HashMap<String, ListStyleInfo>,
+    text_styles: HashMap<String, TextStyle>,
     blocks: Vec<String>,
     paragraphs: usize,
     headings: usize,
@@ -565,6 +689,15 @@ impl Renderer {
         zip: &mut ZipArchive<Cursor<&[u8]>>,
         element: &Element,
     ) -> Result<String, ConvertError> {
+        self.inline_styled(zip, element, Emphasis::default())
+    }
+
+    fn inline_styled(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        element: &Element,
+        inherited: Emphasis,
+    ) -> Result<String, ConvertError> {
         let mut out = String::new();
         for node in &element.children {
             match node {
@@ -581,7 +714,7 @@ impl Renderer {
                     "tab" => out.push('\t'),
                     "line-break" => out.push('\n'),
                     "a" => {
-                        let label = self.inline(zip, child)?;
+                        let label = self.inline_styled(zip, child, inherited)?;
                         match child.attr("href") {
                             Some(href) if !href.is_empty() => {
                                 out.push('[');
@@ -592,6 +725,23 @@ impl Renderer {
                             }
                             _ => out.push_str(&label),
                         }
+                    }
+                    "span" => {
+                        let mut effective = inherited;
+                        if let Some(name) = child.attr("style-name") {
+                            let resolved = resolve_text_style(&self.text_styles, name);
+                            if let Some(value) = resolved.bold {
+                                effective.bold = value;
+                            }
+                            if let Some(value) = resolved.italic {
+                                effective.italic = value;
+                            }
+                            if let Some(value) = resolved.strike {
+                                effective.strike = value;
+                            }
+                        }
+                        let inner = self.inline_styled(zip, child, effective)?;
+                        out.push_str(&wrap_emphasis(&inner, inherited, effective));
                     }
                     "image" => {
                         let alt = child
@@ -610,7 +760,7 @@ impl Renderer {
                     | "bookmark-end"
                     | "meta"
                     | "meta-field" => {}
-                    _ => out.push_str(&self.inline(zip, child)?),
+                    _ => out.push_str(&self.inline_styled(zip, child, inherited)?),
                 },
             }
         }

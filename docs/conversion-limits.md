@@ -158,7 +158,9 @@ setiap paket.
   batas memberi peringatan `EMBEDDED_OBJECTS_SKIPPED`. Format objek dideteksi
   dari isi file, termasuk `.bin` dan OLE gabungan. Pratinjau objek di
   `mc:Fallback` atau `vmlDrawing` ikut diekstrak.
-- Teks, bullet, tabel, gambar, dan catatan pembicara diekstrak.
+- Teks, bullet, tabel, gambar, dan catatan pembicara diekstrak. Teks tebal,
+  miring, dan coret ditulis dengan penanda Markdown `**tebal**`, `*miring*`,
+  dan `~~coret~~`.
 - Satu file Markdown ditulis per slide di `slides/`.
 
 ## Batas RTF
@@ -207,6 +209,9 @@ setiap paket.
   hanya berisi isi komentar. Balasan thread ditulis sebagai komentar terpisah.
   Tanggal dan status selesai belum ditulis.
 - Gambar diekstrak ke `images/`; tabel menjadi tabel Markdown.
+- Teks tebal, miring, dan coret dari `text:span` dan style karakter ditulis
+  dengan penanda Markdown `**tebal**`, `*miring*`, dan `~~coret~~`. Style
+  induk (`style:parent-style-name`) ikut dibaca.
 - Header dan footer dari `style:master-page` di `styles.xml` diekstrak ke
   bagian `## Header` dan `## Footer`. Tabel dan gambar ikut diekstrak.
 
@@ -347,3 +352,7 @@ setiap paket.
 - Teks tebal, miring, dan coret RTF sekarang ditulis dengan penanda Markdown,
   termasuk dari file RTF nyata Word. Sebelumnya format ini dibuang tanpa
   peringatan.
+- Teks tebal, miring, dan coret ODT dan PPTX sekarang ditulis dengan penanda
+  Markdown, termasuk dari file ODT hasil LibreOffice dan PPTX nyata
+  PowerPoint. Sebelumnya ODT membuang semua format dan PPTX hanya menulis
+  tebal.
