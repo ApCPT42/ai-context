@@ -480,6 +480,23 @@ impl Cfb<'_> {
     }
 }
 
+/// Read one named stream from a compound file, such as `Workbook` in legacy XLS.
+pub(crate) fn cfb_stream(bytes: &[u8], names: &[&str]) -> Option<Vec<u8>> {
+    let cfb = parse_cfb(bytes)?;
+    for entry in &cfb.entries {
+        if entry.kind == 2
+            && names
+                .iter()
+                .any(|name| entry.name.eq_ignore_ascii_case(name))
+        {
+            if let Some(data) = cfb.read_stream(entry) {
+                return Some(data);
+            }
+        }
+    }
+    None
+}
+
 fn ole_payload(bytes: &[u8]) -> Option<OlePayload> {
     let cfb = parse_cfb(bytes)?;
     let mut legacy_excel = false;

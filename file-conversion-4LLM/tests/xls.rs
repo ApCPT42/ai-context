@@ -8,6 +8,7 @@ use file_conversion_4llm::{
 };
 
 const SAMPLE: &[u8] = include_bytes!("fixtures/sample.xls");
+const FEATURES: &[u8] = include_bytes!("fixtures/xls_features.xls");
 
 struct TempRoot {
     path: PathBuf,
@@ -109,6 +110,80 @@ fn converts_xls_sheets_values_and_formulas() {
         manifest.warnings
     );
     assert_eq!(fs::read(&source).unwrap(), SAMPLE);
+}
+
+#[test]
+fn real_xls_merged_cells_and_comments_are_extracted() {
+    let root = TempRoot::new("features");
+    let output = root.output();
+    let source = root.file("fitur.xls", FEATURES);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xls-features",
+    ))
+    .unwrap();
+
+    let workbook: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(outcome.package_dir.join("metadata/workbook.json")).unwrap(),
+    )
+    .unwrap();
+    let sheets = workbook["sheets"].as_array().unwrap();
+    let data = sheets
+        .iter()
+        .find(|sheet| sheet["name"] == "Data")
+        .unwrap();
+    assert_eq!(data["merged"][0], "A1:B1");
+    assert_eq!(data["merged"][1], "A6:B6");
+    assert_eq!(data["comments"][0]["cell"], "A3");
+    assert_eq!(data["comments"][0]["author"], "VICTORIO");
+    assert_eq!(data["comments"][0]["text"], "Nilai dicek ulang");
+    assert_eq!(data["comments"][1]["cell"], "B4");
+    assert_eq!(data["comments"][1]["text"], "Komentar kedua");
+    assert_eq!(workbook["comment_count"], 2);
+
+    let comments: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(outcome.package_dir.join("metadata/comments.json")).unwrap(),
+    )
+    .unwrap();
+    let entries = comments["comments"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["kind"], "legacy");
+    assert_eq!(entries[0]["sheet"], "Data");
+    assert_eq!(entries[0]["cell"], "A3");
+    assert_eq!(entries[0]["author"], "VICTORIO");
+    assert_eq!(entries[0]["text"], "Nilai dicek ulang");
+
+    let data_table = fs::read_to_string(outcome.package_dir.join("tables/Data.csv")).unwrap();
+    assert!(data_table.contains("Laporan penjualan"), "{data_table}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest
+            .artifacts
+            .iter()
+            .any(|item| item.kind == "comments" && item.path == "metadata/comments.json")
+    );
+    let limits = manifest
+        .warnings
+        .iter()
+        .find(|warning| warning.code == "LEGACY_XLS_LIMITS")
+        .unwrap();
+    assert!(
+        limits.message.contains("merged cells, and comments"),
+        "{}",
+        limits.message
+    );
+    assert!(
+        !limits.message.contains("comments, merged cells"),
+        "{}",
+        limits.message
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Comments: 2."), "{readme}");
+    assert!(readme.contains("Merged ranges: 2."), "{readme}");
 }
 
 #[test]

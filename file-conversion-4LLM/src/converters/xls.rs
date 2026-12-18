@@ -1,9 +1,10 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::Cursor;
 
 use calamine::{Data, Reader, Xls};
 use serde_json::{Value, json};
 
+use crate::converters::embedded::cfb_stream;
 use crate::converters::{Converted, OutputFile, artifact, warning, write_csv};
 use crate::error::ConvertError;
 use crate::staging::sanitize_stem;
@@ -29,13 +30,41 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
     let mut used_tables = BTreeSet::new();
     let mut sheets: Vec<Value> = Vec::new();
     let mut formulas: Vec<Value> = Vec::new();
+    let mut comments_json: Vec<Value> = Vec::new();
     let mut empty_sheets: Vec<String> = Vec::new();
     let mut formula_failures: Vec<String> = Vec::new();
+    let mut merged_count = 0usize;
+    let biff = parse_biff_metadata(bytes);
 
     for (index, name) in names.iter().enumerate() {
         let range = workbook.worksheet_range(name).map_err(|error| {
             invalid_xls(&format!("worksheet '{name}' could not be read: {error}"))
         })?;
+        let biff_sheet = biff.as_ref().and_then(|metadata| {
+            metadata
+                .sheets
+                .iter()
+                .find(|sheet| sheet.name == *name)
+                .or_else(|| metadata.sheets.get(index))
+        });
+        let sheet_merged: Vec<String> = biff_sheet
+            .map(|sheet| sheet.merged.clone())
+            .unwrap_or_default();
+        let mut sheet_comments: Vec<Value> = Vec::new();
+        if let Some(info) = biff_sheet {
+            for comment in &info.comments {
+                let entry = json!({
+                    "kind": "legacy",
+                    "sheet": name,
+                    "cell": cell_label(comment.row as u32, comment.col as u32),
+                    "author": comment.author,
+                    "text": comment.text,
+                });
+                sheet_comments.push(entry.clone());
+                comments_json.push(entry);
+            }
+        }
+        merged_count += sheet_merged.len();
         let start = range.start().unwrap_or((0, 0));
         let mut rows: Vec<Vec<String>> = vec![Vec::new(); start.0 as usize];
         for row in range.rows() {
@@ -69,6 +98,8 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
                 "table": null,
                 "rows": 0,
                 "columns": 0,
+                "merged": sheet_merged,
+                "comments": sheet_comments,
             }));
             continue;
         }
@@ -86,6 +117,8 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             "table": path,
             "rows": row_count,
             "columns": columns,
+            "merged": sheet_merged,
+            "comments": sheet_comments,
         }));
         converted.summary.push(format!(
             "Sheet '{name}': {row_count} rows, {columns} columns."
@@ -124,6 +157,7 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         "sheet_count": names.len(),
         "sheets": sheets,
         "formula_count": formulas.len(),
+        "comment_count": comments_json.len(),
     });
     push_json(
         &mut converted.files,
@@ -145,6 +179,24 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             .push(artifact("formulas", "metadata/formulas.json"));
     }
 
+    let comment_count = comments_json.len();
+    if comment_count > 0 {
+        let body = json!({
+            "schema_version": 1,
+            "comments": comments_json,
+        });
+        push_json(&mut converted.files, "metadata/comments.json", &body)?;
+        converted
+            .artifacts
+            .push(artifact("comments", "metadata/comments.json"));
+        converted.summary.push(format!("Comments: {comment_count}."));
+    }
+    if merged_count > 0 {
+        converted
+            .summary
+            .push(format!("Merged ranges: {merged_count}."));
+    }
+
     if !empty_sheets.is_empty() {
         converted.warnings.push(warning(
             "EMPTY_SHEET",
@@ -163,10 +215,14 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             ),
         ));
     }
-    converted.warnings.push(warning(
-        "LEGACY_XLS_LIMITS",
-        "Legacy XLS conversion keeps cell values and formulas. Charts, images, comments, merged cells, and cell display formats are not extracted.",
-    ));
+    let limits_message = if biff.is_some() {
+        "Legacy XLS conversion keeps cell values, formulas, merged cells, and comments. Charts, images, and cell display formats are not extracted."
+    } else {
+        "Legacy XLS conversion keeps cell values and formulas. Charts, images, comments, merged cells, and cell display formats are not extracted."
+    };
+    converted
+        .warnings
+        .push(warning("LEGACY_XLS_LIMITS", limits_message));
     converted.summary.insert(
         0,
         format!(
@@ -176,6 +232,227 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
     );
 
     Ok(converted)
+}
+
+struct BiffMetadata {
+    sheets: Vec<BiffSheetMeta>,
+}
+
+struct BiffSheetMeta {
+    name: String,
+    merged: Vec<String>,
+    comments: Vec<BiffComment>,
+}
+
+struct BiffComment {
+    row: u16,
+    col: u16,
+    author: String,
+    text: String,
+}
+
+struct TxoTail {
+    remaining: usize,
+    high_byte: Option<bool>,
+    text: String,
+}
+
+/// Parse merged cell ranges and cell comments from BIFF8 records.
+fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
+    let stream = cfb_stream(bytes, &["Workbook", "Book"])?;
+    let records = read_biff_records(&stream);
+    let boundsheets = parse_boundsheets(&records);
+    if boundsheets.is_empty() {
+        return None;
+    }
+    let mut sheets = Vec::new();
+    for (start_pos, name) in boundsheets {
+        let Some(start) = records
+            .iter()
+            .position(|(position, _, _)| *position as u32 == start_pos)
+        else {
+            continue;
+        };
+        let mut merged = Vec::new();
+        let mut comments = Vec::new();
+        let mut pending_comments: VecDeque<String> = VecDeque::new();
+        let mut txo: Option<TxoTail> = None;
+        let mut index = start;
+        if records[index].1 == 0x0809 {
+            index += 1;
+        }
+        while index < records.len() {
+            let (_, id, payload) = records[index];
+            if id == 0x000A {
+                break;
+            }
+            match id {
+                0x00E5 => merged.extend(parse_merged_cells(payload)),
+                0x01B6 => {
+                    txo = read_u16(payload, 10).and_then(|cch| {
+                        (cch > 0).then(|| TxoTail {
+                            remaining: cch as usize,
+                            high_byte: None,
+                            text: String::new(),
+                        })
+                    });
+                }
+                0x003C => {
+                    if let Some(mut state) = txo.take() {
+                        let high_byte = match state.high_byte {
+                            Some(value) => value,
+                            None => {
+                                let flags = payload.first().copied().unwrap_or(0);
+                                let value = flags & 0x01 != 0;
+                                state.high_byte = Some(value);
+                                value
+                            }
+                        };
+                        let width = if high_byte { 2 } else { 1 };
+                        let available = payload.len().saturating_sub(1) / width;
+                        let take = state.remaining.min(available);
+                        state.text.push_str(&decode_biff_chars(
+                            &payload[1..],
+                            0,
+                            take,
+                            high_byte,
+                        ));
+                        state.remaining -= take;
+                        if state.remaining == 0 {
+                            pending_comments.push_back(state.text);
+                        } else {
+                            state.high_byte = None;
+                            txo = Some(state);
+                        }
+                    }
+                }
+                0x001C => {
+                    if payload.len() >= 11 {
+                        let row = read_u16(payload, 0).unwrap_or(0);
+                        let col = read_u16(payload, 2).unwrap_or(0);
+                        let author_len = read_u16(payload, 8).unwrap_or(0) as usize;
+                        let high_byte = payload[10] & 0x01 != 0;
+                        let author = decode_biff_chars(payload, 11, author_len, high_byte);
+                        let text = pending_comments.pop_front().unwrap_or_default();
+                        if !text.trim().is_empty() {
+                            comments.push(BiffComment {
+                                row,
+                                col,
+                                author,
+                                text,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+            index += 1;
+        }
+        sheets.push(BiffSheetMeta {
+            name,
+            merged,
+            comments,
+        });
+    }
+    Some(BiffMetadata { sheets })
+}
+
+fn read_biff_records(stream: &[u8]) -> Vec<(usize, u16, &[u8])> {
+    let mut records = Vec::new();
+    let mut offset = 0usize;
+    while offset + 4 <= stream.len() {
+        let id = u16::from_le_bytes([stream[offset], stream[offset + 1]]);
+        let length = u16::from_le_bytes([stream[offset + 2], stream[offset + 3]]) as usize;
+        let start = offset + 4;
+        let Some(end) = start.checked_add(length) else {
+            break;
+        };
+        let Some(payload) = stream.get(start..end) else {
+            break;
+        };
+        records.push((offset, id, payload));
+        offset = end;
+    }
+    records
+}
+
+fn parse_boundsheets(records: &[(usize, u16, &[u8])]) -> Vec<(u32, String)> {
+    let mut sheets = Vec::new();
+    for (_, id, payload) in records {
+        if *id != 0x0085 || payload.len() < 8 {
+            continue;
+        }
+        let Some(position) = read_u32(payload, 0) else {
+            continue;
+        };
+        let length = payload[6] as usize;
+        let high_byte = payload[7] & 0x01 != 0;
+        let name = decode_biff_chars(payload, 8, length, high_byte);
+        if !name.is_empty() {
+            sheets.push((position, name));
+        }
+    }
+    sheets
+}
+
+fn parse_merged_cells(payload: &[u8]) -> Vec<String> {
+    let Some(count) = read_u16(payload, 0) else {
+        return Vec::new();
+    };
+    let mut merged = Vec::new();
+    for index in 0..(count as usize).min(10_000) {
+        let offset = 2 + index * 8;
+        let (Some(row_first), Some(row_last), Some(col_first), Some(col_last)) = (
+            read_u16(payload, offset),
+            read_u16(payload, offset + 2),
+            read_u16(payload, offset + 4),
+            read_u16(payload, offset + 6),
+        ) else {
+            break;
+        };
+        if row_last < row_first || col_last < col_first {
+            continue;
+        }
+        merged.push(format!(
+            "{}:{}",
+            cell_label(row_first as u32, col_first as u32),
+            cell_label(row_last as u32, col_last as u32)
+        ));
+    }
+    merged
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
+    let slice = bytes.get(offset..offset + 2)?;
+    Some(u16::from_le_bytes([slice[0], slice[1]]))
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let slice = bytes.get(offset..offset + 4)?;
+    Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn decode_biff_chars(bytes: &[u8], offset: usize, count: usize, high_byte: bool) -> String {
+    if high_byte {
+        let mut units = Vec::with_capacity(count.min(4096));
+        for index in 0..count {
+            let Some(value) = read_u16(bytes, offset + index * 2) else {
+                break;
+            };
+            units.push(value);
+        }
+        char::decode_utf16(units)
+            .map(|value| value.unwrap_or('\u{FFFD}'))
+            .collect()
+    } else {
+        let end = offset.saturating_add(count).min(bytes.len());
+        bytes
+            .get(offset..end)
+            .unwrap_or_default()
+            .iter()
+            .map(|byte| char::from(*byte))
+            .collect()
+    }
 }
 
 fn push_json(

@@ -134,6 +134,19 @@ setiap paket.
   ISO 8601, misalnya `2027-01-15`.
 - ID dengan nol di depan tetap teks, misalnya `00001`.
 
+## Batas XLS
+
+- Sel gabungan diekstrak ke `metadata/workbook.json` per sheet pada daftar
+  `merged`, misalnya `A1:B1`. Nilai sel tetap ditulis di tabel CSV seperti
+  hasil baca sel biasa.
+- Komentar sel diekstrak ke `metadata/comments.json` dan
+  `metadata/workbook.json` per sheet. Entri memakai `kind: "legacy"` dengan
+  `sheet`, `cell`, `author`, dan `text`. Nama penulis diambil dari data
+  komentar; tanpa nama, `author` berisi string kosong. Jumlah komentar ditulis
+  di `comment_count`.
+- Chart, gambar, dan format tampilan sel belum diekstrak. Peringatan:
+  `LEGACY_XLS_LIMITS`.
+
 ## Batas PPTX
 
 - Data chart disimpan di `charts/*.json`: tipe, judul, seri, kategori cached,
@@ -356,3 +369,7 @@ setiap paket.
   Markdown, termasuk dari file ODT hasil LibreOffice dan PPTX nyata
   PowerPoint. Sebelumnya ODT membuang semua format dan PPTX hanya menulis
   tebal.
+- XLS sekarang mengekstrak sel gabungan dan komentar sel ke
+  `metadata/workbook.json` dan `metadata/comments.json`, termasuk dari file
+  XLS nyata Excel. Sebelumnya keduanya hanya disebut di peringatan
+  `LEGACY_XLS_LIMITS`.
