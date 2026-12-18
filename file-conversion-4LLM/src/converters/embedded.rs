@@ -13,7 +13,7 @@ use crate::ooxml;
 use crate::staging::sanitize_stem;
 
 /// Largest embedded object copied from an Office package.
-const MAX_EMBEDDED_PART: u64 = 16 * 1024 * 1024;
+pub(crate) const MAX_EMBEDDED_PART: u64 = 16 * 1024 * 1024;
 /// Most embedded objects copied from one document.
 const MAX_EMBEDDED_FILES: usize = 50;
 /// Convert embedded DOCX/PPTX files one level deep only.
@@ -103,12 +103,44 @@ impl EmbeddedStore {
             self.skipped += 1;
             return EmbeddedOutcome::Skipped;
         }
-        let (stem, extension) = match file_name.rsplit_once('.') {
-            Some((stem, extension)) if !extension.is_empty() => {
-                (sanitize_stem(stem), extension.to_ascii_lowercase())
-            }
-            _ => (sanitize_stem(file_name), String::new()),
-        };
+        let (stem, extension) = split_embedded_name(file_name);
+        let (content_bytes, format) = embedded_content(&extension, &bytes);
+        let converted = format.and_then(|format| {
+            convert_embedded(format, &stem, &content_bytes, ocr_language, depth)
+        });
+        self.add_entry(source, file_name, bytes, prog_id, converted)
+    }
+
+    /// Add an embedded object whose content was converted by the caller.
+    pub(crate) fn add_converted(
+        &mut self,
+        source: &str,
+        file_name: &str,
+        bytes: Vec<u8>,
+        prog_id: Option<&str>,
+        converted: Result<Converted, ConvertError>,
+    ) -> EmbeddedOutcome {
+        self.add_entry(source, file_name, bytes, prog_id, Some(converted))
+    }
+
+    fn add_entry(
+        &mut self,
+        source: &str,
+        file_name: &str,
+        bytes: Vec<u8>,
+        prog_id: Option<&str>,
+        converted: Option<Result<Converted, ConvertError>>,
+    ) -> EmbeddedOutcome {
+        if let Some(markdown) = self.by_part.get(source) {
+            return EmbeddedOutcome::Added {
+                markdown: markdown.clone(),
+            };
+        }
+        if self.entries.len() >= MAX_EMBEDDED_FILES {
+            self.skipped += 1;
+            return EmbeddedOutcome::Skipped;
+        }
+        let (stem, extension) = split_embedded_name(file_name);
         let mut name = if extension.is_empty() {
             stem.clone()
         } else {
@@ -138,11 +170,7 @@ impl EmbeddedStore {
         let mut converted_files: Vec<OutputFile> = Vec::new();
         let mut converted_artifacts: Vec<Artifact> = Vec::new();
         let mut converted_warnings: Vec<Warning> = Vec::new();
-        let (content_bytes, format) = embedded_content(&extension, &bytes);
-        if let Some(format) = format
-            && let Some(result) =
-                convert_embedded(format, &stem, &content_bytes, ocr_language, depth)
-        {
+        if let Some(result) = converted {
             match result {
                 Ok(converted) if !converted.files.is_empty() => {
                     for mut file in converted.files {
@@ -641,7 +669,12 @@ fn convert_embedded(
             }
             super::rtf::convert_at_depth(bytes, ocr_language, depth + 1)
         }
-        Format::Odt => super::odt::convert(bytes),
+        Format::Odt => {
+            if depth >= MAX_EMBEDDED_DEPTH {
+                return None;
+            }
+            super::odt::convert_at_depth(bytes, ocr_language, depth + 1)
+        }
         Format::Txt | Format::Md | Format::Sql | Format::Csv | Format::Json | Format::Xml
         | Format::Html => match crate::text::decode(bytes, Path::new(stem)) {
             Ok(text) => converters::convert(format, stem, &text, None),
@@ -655,6 +688,15 @@ fn convert_embedded(
         | Format::Tiff
         | Format::Webp => return None,
     })
+}
+
+fn split_embedded_name(file_name: &str) -> (String, String) {
+    match file_name.rsplit_once('.') {
+        Some((stem, extension)) if !extension.is_empty() => {
+            (sanitize_stem(stem), extension.to_ascii_lowercase())
+        }
+        _ => (sanitize_stem(file_name), String::new()),
+    }
 }
 
 fn link_target(path: &str) -> String {

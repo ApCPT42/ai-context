@@ -856,6 +856,58 @@ fn real_odt_inline_formatting_is_extracted() {
 }
 
 #[test]
+fn real_odt_embedded_objects_are_extracted() {
+    let root = TempRoot::new("real-odt-embedded");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("odt_embedded_objects.odt");
+    let source = root.file("objek.odt", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-odt-embedded",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Laporan dengan objek tertanam"), "{content}");
+    assert!(content.contains("Isi utama dokumen."), "{content}");
+    assert!(
+        content.contains("Embedded file: Object 1.xml ([converted](embedded/1/tables/Data.csv), [original](embeddings/Object%201.xml))"),
+        "{content}"
+    );
+    assert!(
+        content.contains("Embedded file: Obj101 ([converted](embedded/2/content.md), [original](embeddings/Obj101))"),
+        "{content}"
+    );
+    let table = fs::read_to_string(outcome.package_dir.join("embedded/1/tables/Data.csv")).unwrap();
+    assert!(table.contains("Kode,Nilai"), "{table}");
+    assert!(table.contains("A,10"), "{table}");
+    assert!(table.contains("B,20"), "{table}");
+    let pdf = fs::read_to_string(outcome.package_dir.join("embedded/2/content.md")).unwrap();
+    assert!(pdf.contains("Laporan PDF tertanam"), "{pdf}");
+    assert!(pdf.contains("Isi PDF dari LibreOffice."), "{pdf}");
+    assert!(outcome.package_dir.join("embeddings/Object 1.xml").is_file());
+    assert!(outcome.package_dir.join("embeddings/Obj101").is_file());
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code.starts_with("EMBEDDED_OBJECTS_")),
+        "{:?}",
+        manifest.warnings
+    );
+    let embeddings = fs::read_to_string(outcome.package_dir.join("metadata/embeddings.json")).unwrap();
+    assert!(embeddings.contains("\"count\": 2"), "{embeddings}");
+    assert!(embeddings.contains("\"converted\": 2"), "{embeddings}");
+}
+
+#[test]
 fn odt_extracts_footnotes_and_endnotes() {
     let root = TempRoot::new("odt-notes");
     let output = root.output();

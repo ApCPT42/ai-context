@@ -230,6 +230,11 @@ setiap paket.
   induk (`style:parent-style-name`) ikut dibaca.
 - Header dan footer dari `style:master-page` di `styles.xml` diekstrak ke
   bagian `## Header` dan `## Footer`. Tabel dan gambar ikut diekstrak.
+- Objek tertanam OLE (`draw:object-ole`) dan spreadsheet ODF tertanam
+  (`draw:object`) diekstrak ke `embeddings/`, dicatat di
+  `metadata/embeddings.json`, dan dikonversi ke `embedded/<n>/`. Spreadsheet
+  ODF menjadi `tables/*.csv` dan `metadata/workbook.json`. Objek yang datanya
+  hilang atau melebihi batas memberi peringatan `EMBEDDED_OBJECTS_SKIPPED`.
 
 ## Batas gambar
 
@@ -379,3 +384,7 @@ setiap paket.
 - Teks kotak teks RTF sekarang diekstrak sebagai paragraf, termasuk dari file
   RTF nyata Word. Properti bentuk dan teks fallback tidak ikut masuk. Sebelumnya
   isi kotak teks hilang tanpa peringatan.
+- Objek tertanam ODT sekarang diekstrak dari `draw:object-ole` dan
+  `draw:object` ke `embeddings/` dan `embedded/<n>/`, termasuk spreadsheet ODF
+  dan PDF nyata hasil konversi LibreOffice. Sebelumnya objek hilang tanpa
+  peringatan.

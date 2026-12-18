@@ -1,11 +1,15 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 
+use serde_json::json;
 use zip::ZipArchive;
 
-use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
+use crate::converters::embedded::{EmbeddedOutcome, EmbeddedStore, MAX_EMBEDDED_PART};
+use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning, write_csv};
 use crate::error::ConvertError;
+use crate::manifest::OcrLanguage;
 use crate::ooxml::{self, MediaOutcome, MediaStore};
+use crate::staging::sanitize_stem;
 use crate::xmltree::{self, Element, Node};
 
 /// Largest number of rows or columns written for one ODT table.
@@ -14,8 +18,20 @@ const MAX_TABLE_COLUMNS: usize = 200;
 /// Largest repeat count taken from `table:number-*-repeated`.
 const MAX_REPEAT: usize = 1_000;
 
-/// Convert one ODT text document into Markdown, tables, and images.
-pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
+/// Convert one ODT text document into Markdown, tables, images, and embedded
+/// objects.
+pub(crate) fn convert(
+    bytes: &[u8],
+    ocr_language: OcrLanguage,
+) -> Result<Converted, ConvertError> {
+    convert_at_depth(bytes, ocr_language, 0)
+}
+
+pub(crate) fn convert_at_depth(
+    bytes: &[u8],
+    ocr_language: OcrLanguage,
+    depth: usize,
+) -> Result<Converted, ConvertError> {
     let mut zip = ZipArchive::new(Cursor::new(bytes))
         .map_err(|error| invalid(&format!("file is not a readable ZIP archive: {error}")))?;
 
@@ -71,6 +87,9 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         endnotes: Vec::new(),
         comments: Vec::new(),
         missing_images: 0,
+        embedded: EmbeddedStore::default(),
+        ocr_language,
+        depth,
     };
     renderer.blocks(&mut zip, text)?;
     let mut header_blocks: Vec<String> = Vec::new();
@@ -150,6 +169,25 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
             ),
         ));
     }
+    if renderer.embedded.skipped > 0 {
+        warnings.push(warning(
+            "EMBEDDED_OBJECTS_SKIPPED",
+            &format!(
+                "{} embedded object(s) could not be extracted (missing data or over the size or count limit); their surrounding text is kept.",
+                renderer.embedded.skipped
+            ),
+        ));
+    }
+    if renderer.embedded.not_converted > 0 {
+        warnings.push(warning(
+            "EMBEDDED_OBJECTS_NOT_CONVERTED",
+            &format!(
+                "{} embedded file(s) were copied to embeddings/ but not converted to text.",
+                renderer.embedded.not_converted
+            ),
+        ));
+    }
+    warnings.extend(renderer.embedded.warnings.iter().cloned());
 
     let mut content = renderer.blocks.join("\n\n");
     if !header_blocks.is_empty() {
@@ -218,15 +256,29 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         .iter()
         .map(|file| file.path.clone())
         .collect();
+    let embedded_summary = renderer.embedded.summary();
+    let embedded_metadata = renderer
+        .embedded
+        .metadata_file()
+        .map_err(|error| invalid(&error))?;
+    let has_embedded_metadata = embedded_metadata.is_some();
     let mut files = vec![OutputFile {
         path: "content.md".to_string(),
         bytes: content.into_bytes(),
     }];
     files.extend(renderer.media.files);
+    files.extend(renderer.embedded.files);
+    if let Some(file) = embedded_metadata {
+        files.push(file);
+    }
 
     let mut artifacts = vec![artifact("content", "content.md")];
     for path in &images {
         artifacts.push(artifact("image", path));
+    }
+    artifacts.extend(renderer.embedded.artifacts);
+    if has_embedded_metadata {
+        artifacts.push(artifact("embeddings", "metadata/embeddings.json"));
     }
 
     let mut summary = vec![format!(
@@ -254,6 +306,9 @@ pub(crate) fn convert(bytes: &[u8]) -> Result<Converted, ConvertError> {
         summary.push(format!(
             "Headers extracted: {headers_extracted}, footers extracted: {footers_extracted}."
         ));
+    }
+    if let Some(line) = embedded_summary {
+        summary.push(line);
     }
 
     Ok(Converted {
@@ -444,6 +499,9 @@ struct Renderer {
     endnotes: Vec<String>,
     comments: Vec<String>,
     missing_images: usize,
+    embedded: EmbeddedStore,
+    ocr_language: OcrLanguage,
+    depth: usize,
 }
 
 impl Renderer {
@@ -743,6 +801,22 @@ impl Renderer {
                         let inner = self.inline_styled(zip, child, effective)?;
                         out.push_str(&wrap_emphasis(&inner, inherited, effective));
                     }
+                    "object-ole" => {
+                        if let Some(markdown) = self.add_ole_object(zip, child)? {
+                            if !out.is_empty() && !out.ends_with(' ') && !out.ends_with('\n') {
+                                out.push(' ');
+                            }
+                            out.push_str(&markdown);
+                        }
+                    }
+                    "object" => {
+                        if let Some(markdown) = self.add_odf_object(zip, child)? {
+                            if !out.is_empty() && !out.ends_with(' ') && !out.ends_with('\n') {
+                                out.push(' ');
+                            }
+                            out.push_str(&markdown);
+                        }
+                    }
                     "image" => {
                         let alt = child
                             .attr("name")
@@ -855,6 +929,73 @@ impl Renderer {
         }
     }
 
+    fn add_ole_object(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        object: &Element,
+    ) -> Result<Option<String>, ConvertError> {
+        let Some(href) = object.attr("href") else {
+            self.embedded.skip();
+            return Ok(None);
+        };
+        let Some(part) = ooxml::resolve_target(&self.part, href) else {
+            self.embedded.skip();
+            return Ok(None);
+        };
+        let bytes = match ooxml::part_bytes(zip, &part, MAX_EMBEDDED_PART)
+            .map_err(|error| invalid(&error))?
+        {
+            Some(bytes) => bytes,
+            None => {
+                self.embedded.skip();
+                return Ok(None);
+            }
+        };
+        let file_name = part.rsplit('/').next().unwrap_or("embedded");
+        let source = format!("odt:{part}");
+        let ocr_language = self.ocr_language;
+        let depth = self.depth;
+        match self
+            .embedded
+            .add_bytes(&source, file_name, bytes, None, ocr_language, depth)
+        {
+            EmbeddedOutcome::Added { markdown } => Ok(Some(markdown)),
+            EmbeddedOutcome::Missing | EmbeddedOutcome::Skipped => Ok(None),
+        }
+    }
+
+    fn add_odf_object(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        object: &Element,
+    ) -> Result<Option<String>, ConvertError> {
+        let Some(href) = object.attr("href") else {
+            self.embedded.skip();
+            return Ok(None);
+        };
+        let Some(target) = ooxml::resolve_target(&self.part, href) else {
+            self.embedded.skip();
+            return Ok(None);
+        };
+        let target = target.trim_end_matches('/');
+        let content_part = format!("{target}/content.xml");
+        let Some(content) = ooxml::part_text(zip, &content_part).map_err(|error| invalid(&error))?
+        else {
+            self.embedded.skip();
+            return Ok(None);
+        };
+        let converted = convert_odf_spreadsheet(&content);
+        let file_name = format!("{}.xml", target.rsplit('/').next().unwrap_or("object"));
+        let source = format!("odt:{target}");
+        match self
+            .embedded
+            .add_converted(&source, &file_name, content.into_bytes(), None, converted)
+        {
+            EmbeddedOutcome::Added { markdown } => Ok(Some(markdown)),
+            EmbeddedOutcome::Missing | EmbeddedOutcome::Skipped => Ok(None),
+        }
+    }
+
     fn add_image(
         &mut self,
         zip: &mut ZipArchive<Cursor<&[u8]>>,
@@ -877,6 +1018,169 @@ impl Renderer {
             MediaOutcome::UnsupportedType => Ok(None),
         }
     }
+}
+
+fn convert_odf_spreadsheet(xml: &str) -> Result<Converted, ConvertError> {
+    let root = xmltree::parse(xml).map_err(|error| {
+        invalid(&format!(
+            "embedded spreadsheet content.xml is not valid XML: {error}"
+        ))
+    })?;
+    let document = root
+        .child("document-content")
+        .ok_or_else(|| invalid("embedded spreadsheet has no office:document-content root"))?;
+    let body = document
+        .child("body")
+        .ok_or_else(|| invalid("embedded spreadsheet has no office:body"))?;
+    let spreadsheet = body
+        .child("spreadsheet")
+        .ok_or_else(|| invalid("embedded object is not an OpenDocument spreadsheet"))?;
+    let mut files = Vec::new();
+    let mut artifacts = Vec::new();
+    let mut sheets = Vec::new();
+    let mut used: HashSet<String> = HashSet::new();
+    let mut total_rows = 0usize;
+    for table in spreadsheet.children_named("table") {
+        let name = table.attr("name").unwrap_or("Sheet").to_string();
+        let rows = odf_sheet_rows(table);
+        if rows.is_empty() {
+            continue;
+        }
+        let stem = sanitize_stem(&name);
+        let mut file_stem = stem.clone();
+        let mut attempt = 2;
+        while !used.insert(file_stem.to_ascii_lowercase()) {
+            file_stem = format!("{stem}-{attempt}");
+            attempt += 1;
+        }
+        let path = format!("tables/{file_stem}.csv");
+        let bytes = write_csv(&rows)?;
+        files.push(OutputFile {
+            path: path.clone(),
+            bytes,
+        });
+        artifacts.push(artifact("table", &path));
+        total_rows += rows.len();
+        sheets.push(json!({
+            "name": name,
+            "table": path,
+            "rows": rows.len(),
+            "columns": rows.iter().map(Vec::len).max().unwrap_or(0),
+        }));
+    }
+    if files.is_empty() {
+        return Ok(Converted {
+            files,
+            artifacts,
+            warnings: Vec::new(),
+            summary: Vec::new(),
+        });
+    }
+    let sheet_count = sheets.len();
+    let workbook = json!({
+        "schema_version": 1,
+        "sheet_count": sheet_count,
+        "sheets": sheets,
+    });
+    let mut bytes = serde_json::to_vec_pretty(&workbook)
+        .map_err(|error| invalid(&error.to_string()))?;
+    bytes.push(b'\n');
+    files.push(OutputFile {
+        path: "metadata/workbook.json".to_string(),
+        bytes,
+    });
+    artifacts.push(artifact("workbook", "metadata/workbook.json"));
+    let summary = vec![format!(
+        "Spreadsheet: {sheet_count} sheet(s), {total_rows} row(s)."
+    )];
+    Ok(Converted {
+        files,
+        artifacts,
+        warnings: Vec::new(),
+        summary,
+    })
+}
+
+fn odf_sheet_rows(table: &Element) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for node in &table.children {
+        let Node::Element(element) = node else {
+            continue;
+        };
+        if element.name == "table-row" {
+            push_odf_row(element, &mut rows);
+        } else if element.name == "table-header-rows" {
+            for row in element.children_named("table-row") {
+                push_odf_row(row, &mut rows);
+            }
+        }
+    }
+    while rows
+        .last()
+        .is_some_and(|row| row.iter().all(|cell| cell.is_empty()))
+    {
+        rows.pop();
+    }
+    rows
+}
+
+fn push_odf_row(row: &Element, rows: &mut Vec<Vec<String>>) {
+    if rows.len() >= MAX_TABLE_ROWS {
+        return;
+    }
+    let row_repeat = repeat(row, "number-rows-repeated");
+    let mut cells: Vec<String> = Vec::new();
+    for cell in row.children.iter().filter_map(|node| match node {
+        Node::Element(element)
+            if element.name == "table-cell" || element.name == "covered-table-cell" =>
+        {
+            Some(element)
+        }
+        _ => None,
+    }) {
+        if cells.len() >= MAX_TABLE_COLUMNS {
+            break;
+        }
+        let value = odf_cell_text(cell);
+        let count = repeat(cell, "number-columns-repeated");
+        for _ in 0..count {
+            if cells.len() >= MAX_TABLE_COLUMNS {
+                break;
+            }
+            cells.push(value.clone());
+        }
+    }
+    while cells.last().is_some_and(|value| value.is_empty()) {
+        cells.pop();
+    }
+    if cells.is_empty() {
+        return;
+    }
+    for _ in 0..row_repeat {
+        if rows.len() >= MAX_TABLE_ROWS {
+            break;
+        }
+        rows.push(cells.clone());
+    }
+}
+
+fn odf_cell_text(cell: &Element) -> String {
+    let mut parts = Vec::new();
+    for paragraph in cell.children_named("p") {
+        let text = collapse_whitespace(&paragraph.text());
+        if !text.is_empty() {
+            parts.push(text);
+        }
+    }
+    if !parts.is_empty() {
+        return parts.join(" ");
+    }
+    for name in ["value", "boolean-value", "date-value", "time-value"] {
+        if let Some(value) = cell.attr(name) {
+            return value.to_string();
+        }
+    }
+    String::new()
 }
 
 fn collapse_whitespace(value: &str) -> String {

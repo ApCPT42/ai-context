@@ -115,7 +115,7 @@ pub fn convert(request: &ConvertRequest) -> Result<ConversionOutcome, ConvertErr
         Format::Pptx => converters::pptx::convert(&bytes, request.ocr_language)?,
         Format::Pdf => converters::pdf::convert(&bytes, request.ocr_language)?,
         Format::Rtf => converters::rtf::convert(&bytes, request.ocr_language)?,
-        Format::Odt => converters::odt::convert(&bytes)?,
+        Format::Odt => converters::odt::convert(&bytes, request.ocr_language)?,
         Format::Png
         | Format::Jpg
         | Format::Gif
