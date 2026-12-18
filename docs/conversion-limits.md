@@ -202,6 +202,9 @@ setiap paket.
   terpisah dan diberi peringatan `MERGED_CELLS_FLATTENED`.
 - Header dan footer dari `header*`/`footer*` diekstrak ke bagian `## Header`
   dan `## Footer`. Header/footer yang identik hanya ditulis sekali.
+- Teks kotak teks (`shptxt`) diekstrak sebagai paragraf di posisi anchor-nya.
+  Properti bentuk (`sp`/`sn`/`sv`) dan fallback `shprslt` dilewati agar teks
+  tidak dobel. Jumlah kotak teks ditulis di ringkasan.
 - Objek tertanam OLE dibaca dari `objdata`, disimpan ke `embeddings/`,
   dicatat di `metadata/embeddings.json`, dan dikonversi ke `embedded/<n>/`
   bila formatnya didukung. Objek yang datanya hilang atau rusak memberi
@@ -373,3 +376,6 @@ setiap paket.
   `metadata/workbook.json` dan `metadata/comments.json`, termasuk dari file
   XLS nyata Excel. Sebelumnya keduanya hanya disebut di peringatan
   `LEGACY_XLS_LIMITS`.
+- Teks kotak teks RTF sekarang diekstrak sebagai paragraf, termasuk dari file
+  RTF nyata Word. Properti bentuk dan teks fallback tidak ikut masuk. Sebelumnya
+  isi kotak teks hilang tanpa peringatan.

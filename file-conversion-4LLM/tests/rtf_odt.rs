@@ -410,6 +410,38 @@ fn rtf_headers_and_footers_are_extracted() {
 }
 
 #[test]
+fn real_rtf_text_boxes_are_extracted() {
+    let root = TempRoot::new("real-rtf-textbox");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("rtf_textbox.rtf");
+    let source = root.file("kotak.rtf", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-rtf-textbox",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Isi utama dokumen."), "{content}");
+    assert!(content.contains("Teks dalam kotak teks"), "{content}");
+    assert!(content.contains("Baris satu kotak"), "{content}");
+    assert!(content.contains("Baris dua kotak"), "{content}");
+    assert_eq!(content.matches("Teks dalam kotak teks").count(), 1, "{content}");
+    assert_eq!(content.matches("Baris satu kotak").count(), 1, "{content}");
+    assert!(!content.contains("shapeType"), "{content}");
+    assert!(!content.contains("251658240"), "{content}");
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Text boxes extracted: 2."), "{readme}");
+}
+
+#[test]
 fn real_rtf_inline_formatting_is_extracted() {
     let root = TempRoot::new("real-rtf-formatting");
     let output = root.output();

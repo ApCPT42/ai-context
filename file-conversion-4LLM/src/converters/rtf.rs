@@ -13,9 +13,10 @@ const MAX_RTF_OBJECT_BYTES: usize = 16 * 1024 * 1024;
 /// The reader keeps text, bold/italic/strikethrough emphasis, paragraph
 /// breaks, tabs, headings (`\outlinelevel`), footnotes/endnotes,
 /// annotations/comments, list markers, Unicode escapes, Markdown tables,
-/// headers/footers, embedded objects, and embedded PNG/JPEG pictures. Font
-/// tables and styles are not extracted; unsupported images, invalid objects,
-/// merged table cells, and legacy lists produce an explicit warning.
+/// headers/footers, text boxes, embedded objects, and embedded PNG/JPEG
+/// pictures. Font tables and styles are not extracted; unsupported images,
+/// invalid objects, merged table cells, and legacy lists produce an explicit
+/// warning.
 pub(crate) fn convert(
     bytes: &[u8],
     ocr_language: OcrLanguage,
@@ -181,6 +182,9 @@ pub(crate) fn convert_at_depth(
     if !parsed.comments.is_empty() {
         summary.push(format!("Comments extracted: {}.", parsed.comments.len()));
     }
+    if parsed.textboxes > 0 {
+        summary.push(format!("Text boxes extracted: {}.", parsed.textboxes));
+    }
     if parsed.tables > 0 {
         summary.push(format!("Tables extracted: {}.", parsed.tables));
     }
@@ -245,6 +249,7 @@ struct Parsed {
     comments: Vec<String>,
     headers: Vec<String>,
     footers: Vec<String>,
+    textboxes: usize,
     codepage: Option<u32>,
 }
 
@@ -428,6 +433,7 @@ struct Parser<'a> {
     destination: Option<DestinationState>,
     headers: Vec<String>,
     footers: Vec<String>,
+    textboxes: usize,
     seen_headers: HashSet<String>,
     seen_footers: HashSet<String>,
     list_def_mode: Option<ListDefMode>,
@@ -492,6 +498,7 @@ impl<'a> Parser<'a> {
             destination: None,
             headers: Vec::new(),
             footers: Vec::new(),
+            textboxes: 0,
             seen_headers: HashSet::new(),
             seen_footers: HashSet::new(),
             list_def_mode: None,
@@ -653,6 +660,7 @@ impl<'a> Parser<'a> {
             comments: self.comments,
             headers: self.headers,
             footers: self.footers,
+            textboxes: self.textboxes,
             codepage: self.codepage,
         })
     }
@@ -794,6 +802,7 @@ impl<'a> Parser<'a> {
                         | "listoverridetable"
                         | "objclass"
                         | "objdata"
+                        | "shpinst"
                 ) {
                     self.mark_group_skipped();
                 }
@@ -962,6 +971,8 @@ impl<'a> Parser<'a> {
             "footer" | "footerl" | "footerr" | "footerf" => {
                 self.begin_destination(HeaderFooterKind::Footer)
             }
+            "sp" | "sn" | "sv" | "shprslt" => self.mark_group_skipped(),
+            "shptxt" => self.textboxes += 1,
             "trowd" => {}
             "clmgf" | "clmrg" | "clvmgf" | "clvmrg" => self.merged_cells = true,
             "intbl" => self.in_table = true,
@@ -1767,6 +1778,27 @@ Baris\line dua\par
             "Halo **tebal** dan *miring* serta ~~hapus~~.\n\n***tebal miring***\n\n**Tebal** biasa\n\n**Tebal** kembali\n"
         );
         assert!(converted.warnings.is_empty(), "{:?}", converted.warnings);
+    }
+
+    #[test]
+    fn extracts_text_boxes_without_shape_properties() {
+        let rtf = br"{\rtf1\ansi Isi utama.\par
+{\shp{\*\shpinst\shpleft0{\sp{\sn shapeType}{\sv 202}}{\sp{\sn name}{\sv Jangan}}{\shptxt \pard\plain Teks kotak\par Baris dua\par }}{\shprslt{\*\do{\dptxbxtext Jangan dobel}}}}
+}";
+        let converted = convert(rtf, OcrLanguage::default()).unwrap();
+        let content = String::from_utf8(converted.files[0].bytes.clone()).unwrap();
+        assert_eq!(content, "Isi utama.\n\nTeks kotak\n\nBaris dua\n");
+        assert!(!content.contains("202"), "{content}");
+        assert!(!content.contains("Jangan"), "{content}");
+        assert!(converted.warnings.is_empty(), "{:?}", converted.warnings);
+        assert!(
+            converted
+                .summary
+                .iter()
+                .any(|line| line == "Text boxes extracted: 1."),
+            "{:?}",
+            converted.summary
+        );
     }
 
     #[test]
