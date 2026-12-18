@@ -164,6 +164,9 @@ setiap paket.
 ## Batas RTF
 
 - Teks, paragraf, heading, dan Unicode diekstrak.
+- Teks tebal, miring, dan coret ditulis dengan penanda Markdown `**tebal**`,
+  `*miring*`, dan `~~coret~~`. Spasi di sekitar teks berpenanda tetap di luar
+  penanda. Perintah `\plain` menghapus format teks sesudahnya.
 - Gambar PNG dan JPEG diekstrak ke `images/` dan diberi tautan Markdown.
   Gambar ganda yang identik hanya disimpan sekali. Format gambar lain, data
   rusak, atau gambar di atas 16 MiB diberi peringatan `IMAGES_NOT_EXTRACTED`.
@@ -341,3 +344,6 @@ setiap paket.
   `embeddings/` dan `embedded/<n>/` bila formatnya didukung, termasuk objek
   Excel nyata dari Word. Sebelumnya hanya ada peringatan
   `OBJECTS_NOT_EXTRACTED` dan isi objek hilang.
+- Teks tebal, miring, dan coret RTF sekarang ditulis dengan penanda Markdown,
+  termasuk dari file RTF nyata Word. Sebelumnya format ini dibuang tanpa
+  peringatan.

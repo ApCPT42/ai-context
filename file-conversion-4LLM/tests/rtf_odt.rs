@@ -410,6 +410,32 @@ fn rtf_headers_and_footers_are_extracted() {
 }
 
 #[test]
+fn real_rtf_inline_formatting_is_extracted() {
+    let root = TempRoot::new("real-rtf-formatting");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("rtf_formatting.rtf");
+    let source = root.file("format.rtf", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-rtf-formatting",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        content,
+        "Laporan format teks\n\n**Teks tebal** biasa *teks miring* dan ~~teks coret~~.\n\n***Tebal dan miring***\n\nSelesai.\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+}
+
+#[test]
 fn real_rtf_headers_and_footers_are_extracted() {
     let root = TempRoot::new("real-rtf-header-footer");
     let output = root.output();

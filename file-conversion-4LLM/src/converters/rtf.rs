@@ -10,12 +10,12 @@ const MAX_RTF_OBJECT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Convert one RTF document into Markdown paragraphs.
 ///
-/// The reader keeps text, paragraph breaks, tabs, headings (`\outlinelevel`),
-/// footnotes/endnotes, annotations/comments, list markers, Unicode escapes,
-/// Markdown tables, headers/footers, embedded objects, and embedded PNG/JPEG
-/// pictures. Font tables and styles are not extracted; unsupported images,
-/// invalid objects, merged table cells, and legacy lists produce an explicit
-/// warning.
+/// The reader keeps text, bold/italic/strikethrough emphasis, paragraph
+/// breaks, tabs, headings (`\outlinelevel`), footnotes/endnotes,
+/// annotations/comments, list markers, Unicode escapes, Markdown tables,
+/// headers/footers, embedded objects, and embedded PNG/JPEG pictures. Font
+/// tables and styles are not extracted; unsupported images, invalid objects,
+/// merged table cells, and legacy lists produce an explicit warning.
 pub(crate) fn convert(
     bytes: &[u8],
     ocr_language: OcrLanguage,
@@ -300,6 +300,58 @@ struct ObjectState {
 struct Group {
     skip: bool,
     uc: usize,
+    emphasis: Emphasis,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Emphasis {
+    strike: bool,
+    bold: bool,
+    italic: bool,
+}
+
+impl Emphasis {
+    fn is_empty(self) -> bool {
+        !self.strike && !self.bold && !self.italic
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Style {
+    Strike,
+    Bold,
+    Italic,
+}
+
+/// Emphasis markers in outer-to-inner order.
+fn style_list(flags: Emphasis) -> Vec<Style> {
+    let mut styles = Vec::new();
+    if flags.strike {
+        styles.push(Style::Strike);
+    }
+    if flags.bold {
+        styles.push(Style::Bold);
+    }
+    if flags.italic {
+        styles.push(Style::Italic);
+    }
+    styles
+}
+
+fn style_marker(style: Style) -> &'static str {
+    match style {
+        Style::Strike => "~~",
+        Style::Bold => "**",
+        Style::Italic => "*",
+    }
+}
+
+fn flags_for(styles: &[Style]) -> Emphasis {
+    Emphasis {
+        strike: styles.contains(&Style::Strike),
+        bold: styles.contains(&Style::Bold),
+        italic: styles.contains(&Style::Italic),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -342,6 +394,8 @@ struct Parser<'a> {
     uc: usize,
     skip_chars: usize,
     pending_ignorable: bool,
+    emphasis: Emphasis,
+    open_emphasis: Emphasis,
     current: String,
     heading: Option<usize>,
     blocks: Vec<String>,
@@ -396,10 +450,16 @@ impl<'a> Parser<'a> {
         Self {
             input,
             index: 0,
-            stack: vec![Group { skip: false, uc: 1 }],
+            stack: vec![Group {
+                skip: false,
+                uc: 1,
+                emphasis: Emphasis::default(),
+            }],
             uc: 1,
             skip_chars: 0,
             pending_ignorable: false,
+            emphasis: Emphasis::default(),
+            open_emphasis: Emphasis::default(),
             current: String::new(),
             heading: None,
             blocks: Vec::new(),
@@ -461,6 +521,7 @@ impl<'a> Parser<'a> {
                     self.stack.push(Group {
                         skip: false,
                         uc: self.uc,
+                        emphasis: self.emphasis,
                     });
                     self.index += 1;
                     self.pending_ignorable = false;
@@ -514,7 +575,13 @@ impl<'a> Parser<'a> {
                     }
                     if self.stack.len() > 1 {
                         self.stack.pop();
-                        self.uc = self.stack.last().map(|group| group.uc).unwrap_or(1);
+                        if let Some(group) = self.stack.last() {
+                            self.uc = group.uc;
+                            self.emphasis = group.emphasis;
+                        } else {
+                            self.uc = 1;
+                            self.emphasis = Emphasis::default();
+                        }
                     }
                     self.index += 1;
                 }
@@ -615,18 +682,62 @@ impl<'a> Parser<'a> {
         if self.list_def_mode.is_some() {
             return;
         }
+        self.push_formatted(character);
+    }
+
+    fn push_formatted(&mut self, character: char) {
         if let Some(capture) = self.capture.as_mut() {
             capture.text.push(character);
             return;
         }
+        if self.open_emphasis != self.emphasis {
+            let open = style_list(self.open_emphasis);
+            let desired = style_list(self.emphasis);
+            let mut common = 0usize;
+            while common < open.len()
+                && common < desired.len()
+                && open[common] == desired[common]
+            {
+                common += 1;
+            }
+            if open.len() > common {
+                self.close_styles(&open[common..]);
+            }
+            if !character.is_whitespace() && desired.len() > common {
+                for style in &desired[common..] {
+                    self.current.push_str(style_marker(*style));
+                }
+                self.open_emphasis = self.emphasis;
+            } else if open.len() > common {
+                self.open_emphasis = flags_for(&open[..common]);
+            }
+        }
         self.current.push(character);
     }
 
-    fn push_raw(&mut self, character: char) {
-        if let Some(capture) = self.capture.as_mut() {
-            capture.text.push(character);
-        } else {
-            self.current.push(character);
+    fn close_styles(&mut self, styles: &[Style]) {
+        let trailing_start = self.current.trim_end().len();
+        let trailing = self.current[trailing_start..].to_string();
+        self.current.truncate(trailing_start);
+        for style in styles.iter().rev() {
+            self.current.push_str(style_marker(*style));
+        }
+        self.current.push_str(&trailing);
+    }
+
+    fn close_emphasis(&mut self) {
+        if self.open_emphasis.is_empty() {
+            return;
+        }
+        let open = style_list(self.open_emphasis);
+        self.close_styles(&open);
+        self.open_emphasis = Emphasis::default();
+    }
+
+    fn set_emphasis(&mut self, emphasis: Emphasis) {
+        self.emphasis = emphasis;
+        if let Some(group) = self.stack.last_mut() {
+            group.emphasis = emphasis;
         }
     }
 
@@ -784,6 +895,22 @@ impl<'a> Parser<'a> {
             "tab" => self.push('\t'),
             "uc" => self.set_uc(param),
             "u" => self.push_unicode(param),
+            "plain" => self.set_emphasis(Emphasis::default()),
+            "b" => {
+                let mut next = self.emphasis;
+                next.bold = param != Some(0);
+                self.set_emphasis(next);
+            }
+            "i" => {
+                let mut next = self.emphasis;
+                next.italic = param != Some(0);
+                self.set_emphasis(next);
+            }
+            "strike" | "striked" => {
+                let mut next = self.emphasis;
+                next.strike = param != Some(0);
+                self.set_emphasis(next);
+            }
             "ansicpg" => self.codepage = param.and_then(|value| u32::try_from(value).ok()),
             "outlinelevel" => {
                 if let Some(level) = param
@@ -854,6 +981,7 @@ impl<'a> Parser<'a> {
             }
             "cell" => {
                 if self.in_table || !self.table_row.is_empty() {
+                    self.close_emphasis();
                     let text = collapse_whitespace(&self.current);
                     self.table_row.push(text);
                     self.current.clear();
@@ -862,6 +990,7 @@ impl<'a> Parser<'a> {
             "row" => {
                 if self.in_table || !self.table_row.is_empty() || !self.current.trim().is_empty() {
                     if !self.current.trim().is_empty() {
+                        self.close_emphasis();
                         let text = collapse_whitespace(&self.current);
                         self.table_row.push(text);
                         self.current.clear();
@@ -899,7 +1028,7 @@ impl<'a> Parser<'a> {
                 code
             };
             if let Some(character) = char::from_u32(code as u32) {
-                self.push_raw(character);
+                self.push_formatted(character);
             }
             self.skip_chars = self.uc;
         }
@@ -1319,6 +1448,7 @@ impl<'a> Parser<'a> {
             return;
         }
         if self.in_table && !self.current.trim().is_empty() {
+            self.close_emphasis();
             let text = collapse_whitespace(&self.current);
             self.table_row.push(text);
             self.current.clear();
@@ -1351,6 +1481,7 @@ impl<'a> Parser<'a> {
             return;
         }
         self.skip_chars = 0;
+        self.close_emphasis();
         if self.in_table {
             if !self.current.trim().is_empty() && !self.current.ends_with(char::is_whitespace) {
                 self.current.push(' ');
@@ -1620,6 +1751,22 @@ Baris\line dua\par
             .collect();
         assert!(codes.contains(&"IMAGES_NOT_EXTRACTED"), "{codes:?}");
         assert!(!codes.contains(&"TABLES_FLATTENED"), "{codes:?}");
+    }
+
+    #[test]
+    fn extracts_inline_emphasis_and_resets() {
+        let rtf = br"{\rtf1\ansi Halo {\b tebal} dan {\i miring} serta {\strike hapus}.\par
+{\b\i tebal miring}\par
+\b Tebal \b0 biasa\par
+{\b Tebal }kembali\par
+}";
+        let converted = convert(rtf, OcrLanguage::default()).unwrap();
+        let content = String::from_utf8(converted.files[0].bytes.clone()).unwrap();
+        assert_eq!(
+            content,
+            "Halo **tebal** dan *miring* serta ~~hapus~~.\n\n***tebal miring***\n\n**Tebal** biasa\n\n**Tebal** kembali\n"
+        );
+        assert!(converted.warnings.is_empty(), "{:?}", converted.warnings);
     }
 
     #[test]
