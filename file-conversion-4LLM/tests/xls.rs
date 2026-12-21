@@ -10,6 +10,7 @@ use file_conversion_4llm::{
 const SAMPLE: &[u8] = include_bytes!("fixtures/sample.xls");
 const FEATURES: &[u8] = include_bytes!("fixtures/xls_features.xls");
 const FORMATS: &[u8] = include_bytes!("fixtures/xls_formats.xls");
+const IMAGES: &[u8] = include_bytes!("fixtures/xls_images.xls");
 
 struct TempRoot {
     path: PathBuf,
@@ -173,12 +174,12 @@ fn real_xls_merged_cells_and_comments_are_extracted() {
         .find(|warning| warning.code == "LEGACY_XLS_LIMITS")
         .unwrap();
     assert!(
-        limits.message.contains("merged cells, comments, and cell display formats"),
+        limits.message.contains("merged cells, comments, cell display formats, and images"),
         "{}",
         limits.message
     );
     assert!(
-        limits.message.contains("Charts and images are not extracted"),
+        limits.message.contains("Charts are not extracted"),
         "{}",
         limits.message
     );
@@ -240,7 +241,69 @@ fn real_xls_cell_display_formats_are_extracted() {
         .iter()
         .find(|warning| warning.code == "LEGACY_XLS_LIMITS")
         .unwrap();
-    assert!(limits.message.contains("Charts and images are not extracted"));
+    assert!(limits.message.contains("Charts are not extracted"));
+}
+
+#[test]
+fn real_xls_images_are_extracted() {
+    let root = TempRoot::new("images");
+    let output = root.output();
+    let source = root.file("gambar.xls", IMAGES);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xls-images",
+    ))
+    .unwrap();
+
+    let workbook: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(outcome.package_dir.join("metadata/workbook.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(workbook["image_count"], 2, "{workbook}");
+    let images = workbook["images"].as_array().unwrap();
+    assert_eq!(images.len(), 2);
+    let paths: Vec<&str> = images
+        .iter()
+        .map(|entry| entry["path"].as_str().unwrap())
+        .collect();
+    assert!(paths.contains(&"images/image_1.png"), "{paths:?}");
+    assert!(paths.contains(&"images/image_2.jpg"), "{paths:?}");
+    let png = fs::read(outcome.package_dir.join("images/image_1.png")).unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"), "png magic");
+    assert!(png.ends_with(&[0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82]));
+    let jpg = fs::read(outcome.package_dir.join("images/image_2.jpg")).unwrap();
+    assert!(jpg.starts_with(&[0xFF, 0xD8, 0xFF]), "jpeg magic");
+    assert!(jpg.ends_with(&[0xFF, 0xD9]), "jpeg end");
+    let sheet = fs::read_to_string(outcome.package_dir.join("tables/Gambar.csv")).unwrap();
+    assert!(sheet.contains("Laporan gambar"), "{sheet}");
+    let foto = fs::read_to_string(outcome.package_dir.join("tables/Foto.csv")).unwrap();
+    assert!(foto.contains("Foto contoh"), "{foto}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "IMAGES_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(
+        manifest
+            .artifacts
+            .iter()
+            .any(|item| item.kind == "image" && item.path == "images/image_1.png")
+    );
+    assert!(
+        manifest
+            .artifacts
+            .iter()
+            .any(|item| item.kind == "image" && item.path == "images/image_2.jpg")
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Images: 2."), "{readme}");
 }
 
 #[test]

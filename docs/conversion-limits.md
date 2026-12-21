@@ -6,7 +6,7 @@ uji header/footer dibuat dengan Word lalu dikonversi ke ODT dengan LibreOffice. 
 uji objek tertanam RTF dibuat dengan Word 2007 berisi objek Excel. File uji
 SmartArt memakai contoh dari Apache POI dan python-docx. File uji sel gabungan
 ODT dibuat dengan LibreOffice. File uji daftar lama RTF memakai format `\pn`
-sesuai spesifikasi RTF 1.5.
+sesuai spesifikasi RTF 1.5. File uji gambar XLS dibuat dengan Excel 2007.
 Semua file memakai isi yang umum dipakai orang: heading, teks tebal/miring,
 daftar, tabel, gambar, angka, tanggal, formula, chart, dan catatan pembicara.
 
@@ -155,7 +155,11 @@ setiap paket.
   `00001`, `1,200.50`, `12.5%`, dan `$1,234.50`, termasuk sel formula. Tanggal
   memakai ISO 8601. Format yang belum didukung tetap memakai nilai mentah dan
   memberi peringatan `NUMBER_FORMAT_NOT_APPLIED`.
-- Chart dan gambar belum diekstrak. Peringatan: `LEGACY_XLS_LIMITS`.
+- Gambar PNG dan JPEG diekstrak dari data gambar BIFF (`MSODRAWINGGROUP`
+  dan `MSODRAWING`) ke `images/` dan dicatat di `metadata/workbook.json` pada
+  daftar `images`. Format lain, data rusak, atau gambar di atas 16 MiB memberi
+  peringatan `IMAGES_NOT_EXTRACTED`.
+- Chart belum diekstrak. Peringatan: `LEGACY_XLS_LIMITS`.
 
 ## Batas PPTX
 
@@ -421,3 +425,6 @@ setiap paket.
   huruf, Romawi, nomor mulai, dan daftar tanpa grup `pntext`. Sebelumnya
   kelompok `\pn` dilewati dan hanya memberi peringatan
   `LIST_NUMBERING_NOT_EXTRACTED`.
+- Gambar PNG dan JPEG XLS sekarang diekstrak ke `images/` dan dicatat di
+  `metadata/workbook.json`, termasuk dari file XLS nyata Excel. Sebelumnya
+  gambar hanya disebut di peringatan `LEGACY_XLS_LIMITS`.

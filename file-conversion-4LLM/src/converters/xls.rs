@@ -10,6 +10,9 @@ use crate::converters::{Converted, OutputFile, artifact, warning, write_csv};
 use crate::error::ConvertError;
 use crate::staging::sanitize_stem;
 
+/// Largest image copied from the workbook.
+const MAX_XLS_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+
 /// Convert one legacy XLS workbook into CSV tables and workbook metadata.
 pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, ConvertError> {
     let mut workbook = Xls::new(Cursor::new(bytes)).map_err(|error| {
@@ -34,6 +37,7 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
     let mut merged_count = 0usize;
     let mut unapplied_formats = 0usize;
     let biff = parse_biff_metadata(bytes);
+    let mut image_entries: Vec<Value> = Vec::new();
 
     for (index, name) in names.iter().enumerate() {
         let range = workbook.worksheet_range(name).map_err(|error| {
@@ -169,6 +173,19 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         }
     }
 
+    let mut image_count = 0usize;
+    if let Some(metadata) = &biff {
+        for (index, image) in metadata.images.iter().enumerate() {
+            let path = format!("images/image_{}.{}", index + 1, image.extension);
+            converted.files.push(OutputFile {
+                path: path.clone(),
+                bytes: image.bytes.clone(),
+            });
+            converted.artifacts.push(artifact("image", &path));
+            image_entries.push(json!({ "path": path }));
+            image_count += 1;
+        }
+    }
     let workbook_json = json!({
         "schema_version": 1,
         "source_name": source_stem,
@@ -177,6 +194,8 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         "sheets": sheets,
         "formula_count": formulas.len(),
         "comment_count": comments_json.len(),
+        "image_count": image_count,
+        "images": image_entries,
     });
     push_json(
         &mut converted.files,
@@ -215,6 +234,9 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             .summary
             .push(format!("Merged ranges: {merged_count}."));
     }
+    if image_count > 0 {
+        converted.summary.push(format!("Images: {image_count}."));
+    }
 
     if !empty_sheets.is_empty() {
         converted.warnings.push(warning(
@@ -243,8 +265,19 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             ),
         ));
     }
+    if let Some(metadata) = &biff
+        && metadata.image_failures > 0
+    {
+        converted.warnings.push(warning(
+            "IMAGES_NOT_EXTRACTED",
+            &format!(
+                "{} embedded image(s) could not be extracted (unsupported format, invalid data, or over the {MAX_XLS_IMAGE_BYTES} byte limit).",
+                metadata.image_failures
+            ),
+        ));
+    }
     let limits_message = if biff.is_some() {
-        "Legacy XLS conversion keeps cell values, formulas, merged cells, comments, and cell display formats. Charts and images are not extracted."
+        "Legacy XLS conversion keeps cell values, formulas, merged cells, comments, cell display formats, and images. Charts are not extracted."
     } else {
         "Legacy XLS conversion keeps cell values and formulas. Charts, images, comments, merged cells, and cell display formats are not extracted."
     };
@@ -264,6 +297,13 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
 
 struct BiffMetadata {
     sheets: Vec<BiffSheetMeta>,
+    images: Vec<BiffImage>,
+    image_failures: usize,
+}
+
+struct BiffImage {
+    extension: &'static str,
+    bytes: Vec<u8>,
 }
 
 struct BiffSheetMeta {
@@ -290,6 +330,9 @@ struct TxoTail {
 fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
     let stream = cfb_stream(bytes, &["Workbook", "Book"])?;
     let records = read_biff_records(&stream);
+    let mut images = Vec::new();
+    let mut image_failures = 0usize;
+    collect_drawing_images(&records, &mut images, &mut image_failures);
     let boundsheets = parse_boundsheets(&records);
     if boundsheets.is_empty() {
         return None;
@@ -449,7 +492,106 @@ fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
             formats,
         });
     }
-    Some(BiffMetadata { sheets })
+    Some(BiffMetadata {
+        sheets,
+        images,
+        image_failures,
+    })
+}
+
+/// Collect PNG and JPEG images from the workbook drawing group and sheet
+/// drawing records, joining BIFF continuation records first.
+fn collect_drawing_images(
+    records: &[(usize, u16, &[u8])],
+    images: &mut Vec<BiffImage>,
+    failures: &mut usize,
+) {
+    let mut index = 0usize;
+    while index < records.len() {
+        let (_, id, payload) = records[index];
+        if id == 0x00EB || id == 0x00EC {
+            let mut drawing = payload.to_vec();
+            let mut next = index + 1;
+            while next < records.len()
+                && matches!(records[next].1, 0x00EB | 0x00EC | 0x003C)
+            {
+                drawing.extend_from_slice(records[next].2);
+                next += 1;
+            }
+            collect_escher_blips(&drawing, images, failures);
+            index = next;
+        } else {
+            index += 1;
+        }
+    }
+}
+
+fn collect_escher_blips(data: &[u8], images: &mut Vec<BiffImage>, failures: &mut usize) {
+    let mut offset = 0usize;
+    while offset + 8 <= data.len() {
+        let Some(version_instance) = read_u16(data, offset) else {
+            break;
+        };
+        let Some(record_type) = read_u16(data, offset + 2) else {
+            break;
+        };
+        let Some(length) = read_u32(data, offset + 4) else {
+            break;
+        };
+        let start = offset + 8;
+        let Some(end) = start
+            .checked_add(length as usize)
+            .filter(|end| *end <= data.len())
+        else {
+            break;
+        };
+        let payload = &data[start..end];
+        if (0xF018..=0xF117).contains(&record_type) {
+            match parse_blip(payload) {
+                Some(image) => {
+                    if !images.iter().any(|existing| existing.bytes == image.bytes) {
+                        images.push(image);
+                    }
+                }
+                None => *failures += 1,
+            }
+        } else if record_type == 0xF007 {
+            // OfficeArtBSE: 36-byte header, an optional name, then the BLIP record.
+            if let Some(name_length) = payload.get(33).copied().map(usize::from)
+                && let Some(rest) = payload.get(36 + name_length..)
+            {
+                collect_escher_blips(rest, images, failures);
+            }
+        } else if version_instance & 0x000F == 0x000F {
+            collect_escher_blips(payload, images, failures);
+        }
+        offset = end;
+    }
+}
+
+fn parse_blip(payload: &[u8]) -> Option<BiffImage> {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
+    const PNG_END: &[u8] = &[0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82];
+    const JPEG: &[u8] = &[0xFF, 0xD8, 0xFF];
+    if payload.is_empty() || payload.len() > MAX_XLS_IMAGE_BYTES {
+        return None;
+    }
+    let window = &payload[..payload.len().min(64)];
+    if let Some(position) = window.windows(PNG.len()).position(|bytes| bytes == PNG) {
+        let bytes = &payload[position..];
+        return bytes.ends_with(PNG_END).then(|| BiffImage {
+            extension: "png",
+            bytes: bytes.to_vec(),
+        });
+    }
+    if let Some(position) = window.windows(JPEG.len()).position(|bytes| bytes == JPEG) {
+        let bytes = &payload[position..];
+        return bytes.ends_with(&[0xFF, 0xD9]).then(|| BiffImage {
+            extension: "jpg",
+            bytes: bytes.to_vec(),
+        });
+    }
+    None
 }
 
 fn read_biff_records(stream: &[u8]) -> Vec<(usize, u16, &[u8])> {
