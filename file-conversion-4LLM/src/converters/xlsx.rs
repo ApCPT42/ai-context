@@ -2764,7 +2764,7 @@ fn parse_styles(xml: Option<&str>) -> Result<ParsedStyles, ConvertError> {
     Ok(ParsedStyles { formats, dxfs })
 }
 
-fn builtin_format(id: u32) -> &'static str {
+pub(crate) fn builtin_format(id: u32) -> &'static str {
     BUILTIN_FORMATS.get(id as usize).copied().unwrap_or("General")
 }
 
@@ -2914,7 +2914,7 @@ fn parse_drawing(xml: &str) -> Result<Vec<DrawingItem>, ConvertError> {
     Ok(items)
 }
 
-fn display_number(raw: &str, format: &str, date1904: bool) -> (String, bool) {
+pub(crate) fn display_number(raw: &str, format: &str, date1904: bool) -> (String, bool) {
     let value: f64 = match raw.trim().parse() {
         Ok(value) => value,
         Err(_) => return (raw.to_string(), true),

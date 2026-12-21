@@ -1,9 +1,10 @@
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io::Cursor;
 
 use calamine::{Data, Reader, Xls};
 use serde_json::{Value, json};
 
+use super::xlsx::{builtin_format, display_number};
 use crate::converters::embedded::cfb_stream;
 use crate::converters::{Converted, OutputFile, artifact, warning, write_csv};
 use crate::error::ConvertError;
@@ -21,11 +22,8 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         return Err(invalid_xls("the workbook has no worksheets"));
     }
 
-    let date_system = if workbook.has_1904_epoch() {
-        "1904"
-    } else {
-        "1900"
-    };
+    let date1904 = workbook.has_1904_epoch();
+    let date_system = if date1904 { "1904" } else { "1900" };
     let mut converted = Converted::default();
     let mut used_tables = BTreeSet::new();
     let mut sheets: Vec<Value> = Vec::new();
@@ -34,6 +32,7 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
     let mut empty_sheets: Vec<String> = Vec::new();
     let mut formula_failures: Vec<String> = Vec::new();
     let mut merged_count = 0usize;
+    let mut unapplied_formats = 0usize;
     let biff = parse_biff_metadata(bytes);
 
     for (index, name) in names.iter().enumerate() {
@@ -67,9 +66,29 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         merged_count += sheet_merged.len();
         let start = range.start().unwrap_or((0, 0));
         let mut rows: Vec<Vec<String>> = vec![Vec::new(); start.0 as usize];
-        for row in range.rows() {
+        for (row_offset, row) in range.rows().enumerate() {
+            let sheet_row = start.0 as usize + row_offset;
             let mut values: Vec<String> = vec![String::new(); start.1 as usize];
-            values.extend(row.iter().map(cell_text));
+            for (col_offset, data) in row.iter().enumerate() {
+                let sheet_col = start.1 as usize + col_offset;
+                let format = u16::try_from(sheet_row)
+                    .ok()
+                    .zip(u16::try_from(sheet_col).ok())
+                    .and_then(|(row, col)| {
+                        biff_sheet.and_then(|meta| meta.formats.get(&(row, col)))
+                    });
+                let text = match format {
+                    Some(format) => {
+                        let (text, applied) = formatted_cell_text(data, format, date1904);
+                        if !applied {
+                            unapplied_formats += 1;
+                        }
+                        text
+                    }
+                    None => cell_text(data),
+                };
+                values.push(text);
+            }
             rows.push(values);
         }
         while rows
@@ -215,8 +234,17 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             ),
         ));
     }
+    if unapplied_formats > 0 {
+        converted.warnings.push(warning(
+            "NUMBER_FORMAT_NOT_APPLIED",
+            &format!(
+                "{} cells use a number format this stage does not apply; their raw values were kept.",
+                unapplied_formats
+            ),
+        ));
+    }
     let limits_message = if biff.is_some() {
-        "Legacy XLS conversion keeps cell values, formulas, merged cells, and comments. Charts, images, and cell display formats are not extracted."
+        "Legacy XLS conversion keeps cell values, formulas, merged cells, comments, and cell display formats. Charts and images are not extracted."
     } else {
         "Legacy XLS conversion keeps cell values and formulas. Charts, images, comments, merged cells, and cell display formats are not extracted."
     };
@@ -242,6 +270,7 @@ struct BiffSheetMeta {
     name: String,
     merged: Vec<String>,
     comments: Vec<BiffComment>,
+    formats: HashMap<(u16, u16), String>,
 }
 
 struct BiffComment {
@@ -257,7 +286,7 @@ struct TxoTail {
     text: String,
 }
 
-/// Parse merged cell ranges and cell comments from BIFF8 records.
+/// Parse merged cell ranges, cell comments, and cell formats from BIFF records.
 fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
     let stream = cfb_stream(bytes, &["Workbook", "Book"])?;
     let records = read_biff_records(&stream);
@@ -265,6 +294,43 @@ fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
     if boundsheets.is_empty() {
         return None;
     }
+    let first_sheet = boundsheets
+        .iter()
+        .map(|(position, _)| *position)
+        .min()
+        .unwrap_or(u32::MAX);
+    let mut custom_formats: HashMap<u16, String> = HashMap::new();
+    let mut xf_formats: Vec<u16> = Vec::new();
+    for (position, id, payload) in &records {
+        if *position as u32 >= first_sheet {
+            break;
+        }
+        match *id {
+            0x041E => {
+                if let Some((format_id, code)) = parse_format_record(payload) {
+                    custom_formats.insert(format_id, code);
+                }
+            }
+            0x00E0 => {
+                if let Some(format_id) = read_u16(payload, 2) {
+                    xf_formats.push(format_id);
+                }
+            }
+            _ => {}
+        }
+    }
+    let format_for_xf = |xf: u16| -> Option<String> {
+        let id = *xf_formats.get(xf as usize)?;
+        let code = custom_formats
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| builtin_format(id as u32).to_string());
+        if code.is_empty() || code.eq_ignore_ascii_case("general") || code == "@" {
+            None
+        } else {
+            Some(code)
+        }
+    };
     let mut sheets = Vec::new();
     for (start_pos, name) in boundsheets {
         let Some(start) = records
@@ -275,6 +341,7 @@ fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
         };
         let mut merged = Vec::new();
         let mut comments = Vec::new();
+        let mut formats: HashMap<(u16, u16), String> = HashMap::new();
         let mut pending_comments: VecDeque<String> = VecDeque::new();
         let mut txo: Option<TxoTail> = None;
         let mut index = start;
@@ -288,6 +355,33 @@ fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
             }
             match id {
                 0x00E5 => merged.extend(parse_merged_cells(payload)),
+                0x0203 | 0x027E | 0x0006 => {
+                    if payload.len() >= 6 {
+                        let row = read_u16(payload, 0).unwrap_or(0);
+                        let col = read_u16(payload, 2).unwrap_or(0);
+                        let xf = read_u16(payload, 4).unwrap_or(0);
+                        if let Some(code) = format_for_xf(xf) {
+                            formats.insert((row, col), code);
+                        }
+                    }
+                }
+                0x00BD => {
+                    if payload.len() >= 6 {
+                        let row = read_u16(payload, 0).unwrap_or(0);
+                        let col_first = read_u16(payload, 2).unwrap_or(0);
+                        let count = (payload.len() - 6) / 6;
+                        for index in 0..count {
+                            let offset = 4 + index * 6;
+                            let Some(xf) = read_u16(payload, offset) else {
+                                break;
+                            };
+                            let col = col_first.saturating_add(index as u16);
+                            if let Some(code) = format_for_xf(xf) {
+                                formats.insert((row, col), code);
+                            }
+                        }
+                    }
+                }
                 0x01B6 => {
                     txo = read_u16(payload, 10).and_then(|cch| {
                         (cch > 0).then(|| TxoTail {
@@ -352,6 +446,7 @@ fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
             name,
             merged,
             comments,
+            formats,
         });
     }
     Some(BiffMetadata { sheets })
@@ -393,6 +488,26 @@ fn parse_boundsheets(records: &[(usize, u16, &[u8])]) -> Vec<(u32, String)> {
         }
     }
     sheets
+}
+
+/// Read a FORMAT record: a format id and the format code string. BIFF8 uses
+/// a Unicode string; older BIFF uses a byte string.
+fn parse_format_record(payload: &[u8]) -> Option<(u16, String)> {
+    let format_id = read_u16(payload, 0)?;
+    if payload.len() >= 5 {
+        let count = read_u16(payload, 2)? as usize;
+        let high_byte = payload[4] & 0x01 != 0;
+        let expected = 5usize.checked_add(count.checked_mul(if high_byte { 2 } else { 1 })?)?;
+        if payload.len() >= expected {
+            let code = decode_biff_chars(payload, 5, count, high_byte);
+            if !code.is_empty() {
+                return Some((format_id, code));
+            }
+        }
+    }
+    let count = *payload.get(2)? as usize;
+    let code = decode_biff_chars(payload, 3, count, false);
+    (!code.is_empty()).then_some((format_id, code))
 }
 
 fn parse_merged_cells(payload: &[u8]) -> Vec<String> {
@@ -479,6 +594,17 @@ fn unique_table(used: &mut BTreeSet<String>, sheet: &str) -> String {
         attempt += 1;
     }
     format!("tables/{candidate}.csv")
+}
+
+/// Apply a BIFF cell format to a numeric cell. Dates from calamine and
+/// non-numeric cells keep their normal text.
+fn formatted_cell_text(data: &Data, format: &str, date1904: bool) -> (String, bool) {
+    let raw = match data {
+        Data::Int(value) => value.to_string(),
+        Data::Float(value) => float_text(*value),
+        _ => return (cell_text(data), true),
+    };
+    display_number(&raw, format, date1904)
 }
 
 fn cell_text(data: &Data) -> String {

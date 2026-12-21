@@ -149,8 +149,11 @@ setiap paket.
   `sheet`, `cell`, `author`, dan `text`. Nama penulis diambil dari data
   komentar; tanpa nama, `author` berisi string kosong. Jumlah komentar ditulis
   di `comment_count`.
-- Chart, gambar, dan format tampilan sel belum diekstrak. Peringatan:
-  `LEGACY_XLS_LIMITS`.
+- Format tampilan sel angka mengikuti format tampilan Excel, misalnya
+  `00001`, `1,200.50`, `12.5%`, dan `$1,234.50`, termasuk sel formula. Tanggal
+  memakai ISO 8601. Format yang belum didukung tetap memakai nilai mentah dan
+  memberi peringatan `NUMBER_FORMAT_NOT_APPLIED`.
+- Chart dan gambar belum diekstrak. Peringatan: `LEGACY_XLS_LIMITS`.
 
 ## Batas PPTX
 
@@ -400,3 +403,7 @@ setiap paket.
 - Teks SmartArt DOCX dan PPTX sekarang diekstrak dari `dgm:dataModel` ke
   Markdown, termasuk file nyata PowerPoint dan python-docx. Titik tata letak
   tidak ikut ditulis. Sebelumnya teks SmartArt hilang tanpa peringatan.
+- Format tampilan sel XLS sekarang diekstrak, termasuk angka dengan nol di
+  depan, pemisah ribuan, persen, mata uang, tanggal, dan sel formula,
+  termasuk dari file XLS nyata Excel. Sebelumnya nilai angka ditulis mentah dan
+  format tampilan hanya disebut di peringatan `LEGACY_XLS_LIMITS`.

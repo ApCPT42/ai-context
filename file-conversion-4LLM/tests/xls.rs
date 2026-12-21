@@ -9,6 +9,7 @@ use file_conversion_4llm::{
 
 const SAMPLE: &[u8] = include_bytes!("fixtures/sample.xls");
 const FEATURES: &[u8] = include_bytes!("fixtures/xls_features.xls");
+const FORMATS: &[u8] = include_bytes!("fixtures/xls_formats.xls");
 
 struct TempRoot {
     path: PathBuf,
@@ -172,18 +173,74 @@ fn real_xls_merged_cells_and_comments_are_extracted() {
         .find(|warning| warning.code == "LEGACY_XLS_LIMITS")
         .unwrap();
     assert!(
-        limits.message.contains("merged cells, and comments"),
+        limits.message.contains("merged cells, comments, and cell display formats"),
         "{}",
         limits.message
     );
     assert!(
-        !limits.message.contains("comments, merged cells"),
+        limits.message.contains("Charts and images are not extracted"),
         "{}",
         limits.message
     );
     let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
     assert!(readme.contains("Comments: 2."), "{readme}");
     assert!(readme.contains("Merged ranges: 2."), "{readme}");
+}
+
+#[test]
+fn real_xls_cell_display_formats_are_extracted() {
+    let root = TempRoot::new("formats");
+    let output = root.output();
+    let source = root.file("format.xls", FORMATS);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xls-formats",
+    ))
+    .unwrap();
+
+    let table = fs::read_to_string(outcome.package_dir.join("tables/Format.csv")).unwrap();
+    assert!(
+        table.starts_with("KODE,HARGA,PERSEN,TANGGAL,NILAI,TOTAL"),
+        "{table}"
+    );
+    assert!(
+        table.contains("00001,\"1,200.50\",12.5%,2027-01-15,1250.5,\"2,401.00\""),
+        "{table}"
+    );
+    assert!(
+        table.contains("00042,\"$1,234.50\",50%"),
+        "{table}"
+    );
+
+    let formulas: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(outcome.package_dir.join("metadata/formulas.json")).unwrap(),
+    )
+    .unwrap();
+    let entries = formulas["formulas"].as_array().unwrap();
+    assert_eq!(entries.len(), 1, "{formulas}");
+    assert_eq!(entries[0]["cell"], "F2");
+    assert_eq!(entries[0]["formula"], "B2*2");
+    assert_eq!(entries[0]["cached"], "2401");
+    assert_eq!(entries[0]["cached_type"], "float");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "NUMBER_FORMAT_NOT_APPLIED"),
+        "{:?}",
+        manifest.warnings
+    );
+    let limits = manifest
+        .warnings
+        .iter()
+        .find(|warning| warning.code == "LEGACY_XLS_LIMITS")
+        .unwrap();
+    assert!(limits.message.contains("Charts and images are not extracted"));
 }
 
 #[test]
