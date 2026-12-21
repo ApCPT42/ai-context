@@ -675,7 +675,9 @@ impl Renderer {
         table: &Element,
     ) -> Result<(), ConvertError> {
         let mut rows: Vec<Vec<String>> = Vec::new();
-        for row in table.children_named("table-row") {
+        let mut row_elements = Vec::new();
+        collect_table_rows(table, &mut row_elements);
+        for row in row_elements {
             if rows.len() >= MAX_TABLE_ROWS {
                 break;
             }
@@ -1126,17 +1128,10 @@ fn convert_odf_spreadsheet(xml: &str) -> Result<Converted, ConvertError> {
 
 fn odf_sheet_rows(table: &Element, merged_cells: &mut bool) -> Vec<Vec<String>> {
     let mut rows: Vec<Vec<String>> = Vec::new();
-    for node in &table.children {
-        let Node::Element(element) = node else {
-            continue;
-        };
-        if element.name == "table-row" {
-            push_odf_row(element, &mut rows, merged_cells);
-        } else if element.name == "table-header-rows" {
-            for row in element.children_named("table-row") {
-                push_odf_row(row, &mut rows, merged_cells);
-            }
-        }
+    let mut row_elements = Vec::new();
+    collect_table_rows(table, &mut row_elements);
+    for row in row_elements {
+        push_odf_row(row, &mut rows, merged_cells);
     }
     while rows
         .last()
@@ -1145,6 +1140,23 @@ fn odf_sheet_rows(table: &Element, merged_cells: &mut bool) -> Vec<Vec<String>> 
         rows.pop();
     }
     rows
+}
+
+/// Collect table rows in document order, including rows inside header, body,
+/// and footer row containers.
+fn collect_table_rows<'a>(element: &'a Element, rows: &mut Vec<&'a Element>) {
+    for node in &element.children {
+        let Node::Element(child) = node else {
+            continue;
+        };
+        match child.name.as_str() {
+            "table-row" => rows.push(child),
+            "table-header-rows" | "table-rows" | "table-footer-rows" | "table-row-group" => {
+                collect_table_rows(child, rows);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn push_odf_row(row: &Element, rows: &mut Vec<Vec<String>>, merged_cells: &mut bool) {

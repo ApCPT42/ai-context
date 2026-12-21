@@ -244,7 +244,10 @@ setiap paket.
   menjadi satu baris. Nama penulis diambil dari `dc:creator`; tanpa nama, baris
   hanya berisi isi komentar. Balasan thread ditulis sebagai komentar terpisah.
   Tanggal dan status selesai belum ditulis.
-- Gambar diekstrak ke `images/`; tabel menjadi tabel Markdown.
+- Gambar diekstrak ke `images/`; tabel menjadi tabel Markdown. Baris di dalam
+  `table:table-header-rows`, `table:table-rows`, dan `table:table-footer-rows`
+  ikut diekstrak sesuai urutannya, termasuk baris judul berulang dari
+  LibreOffice.
 - Sel tabel gabungan ditulis sebagai sel terpisah. Kolom berikutnya tetap pada
   posisinya, dan sel gabungan menjadi sel kosong. Peringatan:
   `MERGED_CELLS_FLATTENED`.
@@ -428,3 +431,6 @@ setiap paket.
 - Gambar PNG dan JPEG XLS sekarang diekstrak ke `images/` dan dicatat di
   `metadata/workbook.json`, termasuk dari file XLS nyata Excel. Sebelumnya
   gambar hanya disebut di peringatan `LEGACY_XLS_LIMITS`.
+- Baris tabel ODT di dalam wadah baris header, body, dan footer sekarang ikut
+  diekstrak sesuai urutannya, termasuk baris judul berulang dari LibreOffice.
+  Sebelumnya baris di dalam wadah itu hilang tanpa peringatan.
