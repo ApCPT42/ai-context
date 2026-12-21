@@ -1045,6 +1045,108 @@ fn odt_missing_image_is_reported_once() {
 }
 
 #[test]
+fn odt_merged_table_cells_are_flattened_with_warning() {
+    let root = TempRoot::new("odt-merged");
+    let output = root.output();
+    let content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">
+<office:body><office:text>
+  <table:table>
+    <table:table-row>
+      <table:table-cell table:number-columns-spanned="2"><text:p>Gabungan</text:p></table:table-cell>
+      <table:covered-table-cell/>
+      <table:table-cell><text:p>Kanan</text:p></table:table-cell>
+    </table:table-row>
+    <table:table-row>
+      <table:table-cell table:number-rows-spanned="2"><text:p>Kiri</text:p></table:table-cell>
+      <table:table-cell><text:p>Tengah</text:p></table:table-cell>
+      <table:table-cell><text:p>Kanan 2</text:p></table:table-cell>
+    </table:table-row>
+    <table:table-row>
+      <table:covered-table-cell/>
+      <table:table-cell><text:p>Bawah</text:p></table:table-cell>
+      <table:table-cell><text:p>Kanan 3</text:p></table:table-cell>
+    </table:table-row>
+  </table:table>
+</office:text></office:body>
+</office:document-content>"#;
+    let bytes = package_bytes(&[
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.text",
+        ),
+        ("content.xml", content.as_bytes()),
+    ]);
+    let source = root.file("gabungan.odt", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-odt-merged",
+    ))
+    .unwrap();
+
+    let markdown = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        markdown,
+        "| Gabungan |  | Kanan |\n| --- | --- | --- |\n| Kiri | Tengah | Kanan 2 |\n|  | Bawah | Kanan 3 |\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "MERGED_CELLS_FLATTENED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn real_odt_merged_table_cells_are_flattened() {
+    let root = TempRoot::new("real-odt-merged");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("odt_merged_cells.odt");
+    let source = root.file("gabungan.odt", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-odt-merged",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("# Laporan tabel gabungan"), "{content}");
+    assert!(
+        content.contains("| Gabungan Kolom |  | Kanan |\n| --- | --- | --- |"),
+        "{content}"
+    );
+    assert!(
+        content.contains("| Gabungan Baris | Tengah | Kanan 2 |\n|  | Bawah | Kanan 3 |"),
+        "{content}"
+    );
+    assert!(content.contains("Selesai."), "{content}");
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial, "{:?}", manifest.warnings);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "MERGED_CELLS_FLATTENED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
 fn broken_rtf_and_odt_leave_no_package() {
     let root = TempRoot::new("broken");
     let output = root.output();

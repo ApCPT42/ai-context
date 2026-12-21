@@ -82,6 +82,7 @@ pub(crate) fn convert_at_depth(
         headings: 0,
         list_items: 0,
         non_decimal_lists: 0,
+        merged_cells: false,
         tables: 0,
         footnotes: Vec::new(),
         endnotes: Vec::new(),
@@ -141,6 +142,12 @@ pub(crate) fn convert_at_depth(
                 "{} ordered list level(s) use a format other than 1, 2, 3; the list items were written with decimal numbers.",
                 renderer.non_decimal_lists
             ),
+        ));
+    }
+    if renderer.merged_cells {
+        warnings.push(warning(
+            "MERGED_CELLS_FLATTENED",
+            "Merged table cells are written as separate cells; merge ranges are not kept.",
         ));
     }
     if renderer.missing_images > 0 {
@@ -494,6 +501,7 @@ struct Renderer {
     headings: usize,
     list_items: usize,
     non_decimal_lists: usize,
+    merged_cells: bool,
     tables: usize,
     footnotes: Vec<String>,
     endnotes: Vec<String>,
@@ -684,7 +692,14 @@ impl Renderer {
                 if cells.len() >= MAX_TABLE_COLUMNS {
                     break;
                 }
-                let value = self.cell(zip, cell)?;
+                if is_merged_cell(cell) {
+                    self.merged_cells = true;
+                }
+                let value = if cell.name == "covered-table-cell" {
+                    String::new()
+                } else {
+                    self.cell(zip, cell)?
+                };
                 let count = repeat(&cell, "number-columns-repeated");
                 for _ in 0..count {
                     if cells.len() >= MAX_TABLE_COLUMNS {
@@ -1040,9 +1055,10 @@ fn convert_odf_spreadsheet(xml: &str) -> Result<Converted, ConvertError> {
     let mut sheets = Vec::new();
     let mut used: HashSet<String> = HashSet::new();
     let mut total_rows = 0usize;
+    let mut merged_cells = false;
     for table in spreadsheet.children_named("table") {
         let name = table.attr("name").unwrap_or("Sheet").to_string();
-        let rows = odf_sheet_rows(table);
+        let rows = odf_sheet_rows(table, &mut merged_cells);
         if rows.is_empty() {
             continue;
         }
@@ -1093,25 +1109,32 @@ fn convert_odf_spreadsheet(xml: &str) -> Result<Converted, ConvertError> {
     let summary = vec![format!(
         "Spreadsheet: {sheet_count} sheet(s), {total_rows} row(s)."
     )];
+    let mut warnings = Vec::new();
+    if merged_cells {
+        warnings.push(warning(
+            "MERGED_CELLS_FLATTENED",
+            "Merged table cells are written as separate cells; merge ranges are not kept.",
+        ));
+    }
     Ok(Converted {
         files,
         artifacts,
-        warnings: Vec::new(),
+        warnings,
         summary,
     })
 }
 
-fn odf_sheet_rows(table: &Element) -> Vec<Vec<String>> {
+fn odf_sheet_rows(table: &Element, merged_cells: &mut bool) -> Vec<Vec<String>> {
     let mut rows: Vec<Vec<String>> = Vec::new();
     for node in &table.children {
         let Node::Element(element) = node else {
             continue;
         };
         if element.name == "table-row" {
-            push_odf_row(element, &mut rows);
+            push_odf_row(element, &mut rows, merged_cells);
         } else if element.name == "table-header-rows" {
             for row in element.children_named("table-row") {
-                push_odf_row(row, &mut rows);
+                push_odf_row(row, &mut rows, merged_cells);
             }
         }
     }
@@ -1124,7 +1147,7 @@ fn odf_sheet_rows(table: &Element) -> Vec<Vec<String>> {
     rows
 }
 
-fn push_odf_row(row: &Element, rows: &mut Vec<Vec<String>>) {
+fn push_odf_row(row: &Element, rows: &mut Vec<Vec<String>>, merged_cells: &mut bool) {
     if rows.len() >= MAX_TABLE_ROWS {
         return;
     }
@@ -1141,7 +1164,14 @@ fn push_odf_row(row: &Element, rows: &mut Vec<Vec<String>>) {
         if cells.len() >= MAX_TABLE_COLUMNS {
             break;
         }
-        let value = odf_cell_text(cell);
+        if is_merged_cell(cell) {
+            *merged_cells = true;
+        }
+        let value = if cell.name == "covered-table-cell" {
+            String::new()
+        } else {
+            odf_cell_text(cell)
+        };
         let count = repeat(cell, "number-columns-repeated");
         for _ in 0..count {
             if cells.len() >= MAX_TABLE_COLUMNS {
@@ -1190,6 +1220,12 @@ fn collapse_whitespace(value: &str) -> String {
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn is_merged_cell(cell: &Element) -> bool {
+    cell.name == "covered-table-cell"
+        || repeat(cell, "number-columns-spanned") > 1
+        || repeat(cell, "number-rows-spanned") > 1
 }
 
 fn repeat(element: &Element, name: &str) -> usize {

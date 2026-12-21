@@ -4,7 +4,8 @@ Hasil uji nyata pada 14-15 Desember 2026 di Windows x64. File uji dibuat dengan
 python-docx, XlsxWriter, python-pptx, dan ekspor PDF LibreOffice. File uji objek tertanam juga dibuat dengan Word, PowerPoint 2007, dan LibreOffice. File
 uji header/footer dibuat dengan Word lalu dikonversi ke ODT dengan LibreOffice. File
 uji objek tertanam RTF dibuat dengan Word 2007 berisi objek Excel. File uji
-SmartArt memakai contoh dari Apache POI dan python-docx.
+SmartArt memakai contoh dari Apache POI dan python-docx. File uji sel gabungan
+ODT dibuat dengan LibreOffice.
 Semua file memakai isi yang umum dipakai orang: heading, teks tebal/miring,
 daftar, tabel, gambar, angka, tanggal, formula, chart, dan catatan pembicara.
 
@@ -237,6 +238,9 @@ setiap paket.
   hanya berisi isi komentar. Balasan thread ditulis sebagai komentar terpisah.
   Tanggal dan status selesai belum ditulis.
 - Gambar diekstrak ke `images/`; tabel menjadi tabel Markdown.
+- Sel tabel gabungan ditulis sebagai sel terpisah. Kolom berikutnya tetap pada
+  posisinya, dan sel gabungan menjadi sel kosong. Peringatan:
+  `MERGED_CELLS_FLATTENED`.
 - Teks tebal, miring, dan coret dari `text:span` dan style karakter ditulis
   dengan penanda Markdown `**tebal**`, `*miring*`, dan `~~coret~~`. Style
   induk (`style:parent-style-name`) ikut dibaca.
@@ -407,3 +411,6 @@ setiap paket.
   depan, pemisah ribuan, persen, mata uang, tanggal, dan sel formula,
   termasuk dari file XLS nyata Excel. Sebelumnya nilai angka ditulis mentah dan
   format tampilan hanya disebut di peringatan `LEGACY_XLS_LIMITS`.
+- Sel tabel gabungan ODT sekarang ditulis datar dengan peringatan
+  `MERGED_CELLS_FLATTENED`, sama seperti DOCX, PPTX, dan RTF, termasuk dari file
+  ODT nyata LibreOffice. Sebelumnya sel gabungan ditulis tanpa peringatan.
