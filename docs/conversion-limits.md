@@ -234,10 +234,10 @@ setiap paket.
 
 - Catatan kaki dan catatan akhir diekstrak ke bagian `## Footnotes` dan
   `## Endnotes` dengan penanda `[^n]` dan `[^en]`.
-- Daftar berurutan memakai nomor `1.`, `2.`, dan seterusnya, termasuk nilai
-  mulai dari `text:start-value`. Format nomor selain angka (misalnya huruf atau
-  Romawi) ditulis dengan angka desimal dan diberi peringatan
-  `LIST_FORMAT_SIMPLIFIED`.
+- Daftar berurutan memakai format desimal (`1`), huruf kecil (`a`), huruf besar
+  (`A`), Romawi kecil (`i`), dan Romawi besar (`I`), termasuk nilai mulai dari
+  `text:start-value`. Format nomor lain ditulis dengan angka desimal dan diberi
+  peringatan `LIST_FORMAT_SIMPLIFIED`.
 - Komentar/annotasi ODT diekstrak ke bagian `## Comments` dengan penanda
   `[^c1]`, `[^c2]`, dan seterusnya pada teks, serta baris `[^c1]: Nama: isi`
   di bagian akhir. Isi beberapa paragraf dan daftar dalam anotasi digabung
@@ -434,3 +434,7 @@ setiap paket.
 - Baris tabel ODT di dalam wadah baris header, body, dan footer sekarang ikut
   diekstrak sesuai urutannya, termasuk baris judul berulang dari LibreOffice.
   Sebelumnya baris di dalam wadah itu hilang tanpa peringatan.
+- Format daftar berurutan ODT untuk huruf kecil, huruf besar, Romawi kecil, dan
+  Romawi besar sekarang dipertahankan, termasuk dari file ODT nyata
+  LibreOffice. Sebelumnya format itu ditulis sebagai angka desimal dengan
+  peringatan `LIST_FORMAT_SIMPLIFIED`.

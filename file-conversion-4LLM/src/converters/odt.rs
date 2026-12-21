@@ -5,7 +5,10 @@ use serde_json::json;
 use zip::ZipArchive;
 
 use crate::converters::embedded::{EmbeddedOutcome, EmbeddedStore, MAX_EMBEDDED_PART};
-use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning, write_csv};
+use crate::converters::{
+    Converted, OutputFile, alpha_label, artifact, markdown_table, roman_numeral, warning,
+    write_csv,
+};
 use crate::error::ConvertError;
 use crate::manifest::OcrLanguage;
 use crate::ooxml::{self, MediaOutcome, MediaStore};
@@ -139,7 +142,7 @@ pub(crate) fn convert_at_depth(
         warnings.push(warning(
             "LIST_FORMAT_SIMPLIFIED",
             &format!(
-                "{} ordered list level(s) use a format other than 1, 2, 3; the list items were written with decimal numbers.",
+                "{} ordered list level(s) use an unsupported number format; the list items were written with decimal numbers.",
                 renderer.non_decimal_lists
             ),
         ));
@@ -617,9 +620,8 @@ impl Renderer {
                 .as_ref()
                 .map(|style| style.ordered && style.levels.is_empty())
                 .unwrap_or(false);
-        if let Some(level) = level
-            && level.num_format != "1"
-        {
+        let number_format = level.map(|level| level.num_format.as_str()).unwrap_or("1");
+        if ordered && odt_list_marker(number_format, 1).is_none() {
             self.non_decimal_lists += 1;
         }
         let mut counter = list
@@ -649,7 +651,9 @@ impl Renderer {
                         let text = text.trim();
                         if !text.is_empty() {
                             if ordered {
-                                self.blocks.push(format!("{indent}{counter}. {text}"));
+                                let marker = odt_list_marker(number_format, counter)
+                                    .unwrap_or_else(|| format!("{counter}."));
+                                self.blocks.push(format!("{indent}{marker} {text}"));
                                 wrote_item = true;
                             } else {
                                 self.blocks.push(format!("{indent}- {text}"));
@@ -1246,6 +1250,21 @@ fn repeat(element: &Element, name: &str) -> usize {
         .and_then(|value| value.parse::<usize>().ok())
         .unwrap_or(1)
         .clamp(1, MAX_REPEAT)
+}
+
+/// Format an ordered list marker for an ODF `style:num-format` value. Return
+/// `None` when the format is not supported.
+fn odt_list_marker(format: &str, number: usize) -> Option<String> {
+    let number = number.max(1) as u32;
+    let label = match format {
+        "1" => number.to_string(),
+        "a" => alpha_label(number).to_ascii_lowercase(),
+        "A" => alpha_label(number),
+        "i" => roman_numeral(number).to_ascii_lowercase(),
+        "I" => roman_numeral(number),
+        _ => return None,
+    };
+    Some(format!("{label}."))
 }
 
 /// Keep a link target on one line and stop a stray `)` from ending it early.

@@ -848,6 +848,153 @@ fn odt_ordered_list_numbering_is_kept() {
     );
 }
 
+#[test]
+fn odt_ordered_list_alpha_and_roman_formats_are_kept() {
+    let root = TempRoot::new("odt-list-formats");
+    let output = root.output();
+    let content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0">
+<office:automatic-styles>
+  <text:list-style style:name="La">
+    <text:list-level-style-number text:level="1" style:num-format="a"/>
+  </text:list-style>
+  <text:list-style style:name="LA">
+    <text:list-level-style-number text:level="1" style:num-format="A"/>
+  </text:list-style>
+  <text:list-style style:name="Li">
+    <text:list-level-style-number text:level="1" style:num-format="i"/>
+  </text:list-style>
+  <text:list-style style:name="LI">
+    <text:list-level-style-number text:level="1" style:num-format="I"/>
+  </text:list-style>
+</office:automatic-styles>
+<office:body><office:text>
+  <text:list text:style-name="La">
+    <text:list-item><text:p>Satu</text:p></text:list-item>
+    <text:list-item><text:p>Dua</text:p></text:list-item>
+  </text:list>
+  <text:list text:style-name="LA">
+    <text:list-item><text:p>Satu</text:p></text:list-item>
+    <text:list-item><text:p>Dua</text:p></text:list-item>
+  </text:list>
+  <text:list text:style-name="Li">
+    <text:list-item><text:p>Satu</text:p></text:list-item>
+    <text:list-item><text:p>Dua</text:p></text:list-item>
+  </text:list>
+  <text:list text:style-name="LI">
+    <text:list-item><text:p>Satu</text:p></text:list-item>
+    <text:list-item><text:p>Dua</text:p></text:list-item>
+  </text:list>
+</office:text></office:body>
+</office:document-content>"#;
+    let bytes = package_bytes(&[
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.text",
+        ),
+        ("content.xml", content.as_bytes()),
+    ]);
+    let source = root.file("format.odt", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-odt-list-formats",
+    ))
+    .unwrap();
+
+    let markdown = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        markdown,
+        "a. Satu\n\nb. Dua\n\nA. Satu\n\nB. Dua\n\ni. Satu\n\nii. Dua\n\nI. Satu\n\nII. Dua\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "LIST_FORMAT_SIMPLIFIED")
+    );
+}
+
+#[test]
+fn odt_unsupported_list_format_falls_back_with_warning() {
+    let root = TempRoot::new("odt-list-format-fallback");
+    let output = root.output();
+    let content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0">
+<office:automatic-styles>
+  <text:list-style style:name="L1">
+    <text:list-level-style-number text:level="1" style:num-format="01"/>
+  </text:list-style>
+</office:automatic-styles>
+<office:body><office:text>
+  <text:list text:style-name="L1">
+    <text:list-item><text:p>Satu</text:p></text:list-item>
+  </text:list>
+</office:text></office:body>
+</office:document-content>"#;
+    let bytes = package_bytes(&[
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.text",
+        ),
+        ("content.xml", content.as_bytes()),
+    ]);
+    let source = root.file("fallback.odt", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-odt-list-format-fallback",
+    ))
+    .unwrap();
+
+    let markdown = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(markdown, "1. Satu\n");
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial, "{:?}", manifest.warnings);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "LIST_FORMAT_SIMPLIFIED")
+    );
+}
+
+#[test]
+fn real_odt_list_formats_are_kept() {
+    let root = TempRoot::new("real-odt-list-formats");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("odt_list_formats.odt");
+    let source = root.file("format.odt", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-odt-list-formats",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        content,
+        "# Format daftar\n\na. satu\n\nb. dua\n\nA. satu\n\nB. dua\n\ni. satu\n\nii. dua\n\nI. satu\n\nII. dua\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+}
+
 fn odt_with_emphasis() -> Vec<u8> {
     let content = r#"<?xml version="1.0" encoding="UTF-8"?>
 <office:document-content

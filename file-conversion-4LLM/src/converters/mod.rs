@@ -115,6 +115,46 @@ fn escape_table_cell(value: &str) -> String {
         .to_string()
 }
 
+/// Convert a positive number to letters (1 -> A, 27 -> AA).
+pub(crate) fn alpha_label(number: u32) -> String {
+    let mut value = number.max(1);
+    let mut out = String::new();
+    while value > 0 {
+        let remainder = (value - 1) % 26;
+        out.insert(0, (b'A' + remainder as u8) as char);
+        value = (value - 1) / 26;
+    }
+    out
+}
+
+/// Convert a positive number to an uppercase Roman numeral.
+pub(crate) fn roman_numeral(number: u32) -> String {
+    const VALUES: &[(u32, &str)] = &[
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut value = number;
+    let mut out = String::new();
+    for (amount, symbol) in VALUES {
+        while value >= *amount {
+            out.push_str(symbol);
+            value -= amount;
+        }
+    }
+    out
+}
+
 pub(crate) fn artifact(kind: &str, path: &str) -> Artifact {
     Artifact {
         kind: kind.to_string(),
