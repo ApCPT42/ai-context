@@ -20,6 +20,9 @@ const MAX_TABLE_ROWS: usize = 5_000;
 const MAX_TABLE_COLUMNS: usize = 200;
 /// Largest repeat count taken from `table:number-*-repeated`.
 const MAX_REPEAT: usize = 1_000;
+/// Stop expanding nested table structure beyond this depth. Deeper tables
+/// keep their text as one flattened line.
+const MAX_TABLE_DEPTH: usize = 8;
 
 /// Convert one ODT text document into Markdown, tables, images, and embedded
 /// objects.
@@ -86,6 +89,7 @@ pub(crate) fn convert_at_depth(
         list_items: 0,
         non_decimal_lists: 0,
         merged_cells: false,
+        nested_tables: 0,
         tables: 0,
         footnotes: Vec::new(),
         endnotes: Vec::new(),
@@ -151,6 +155,15 @@ pub(crate) fn convert_at_depth(
         warnings.push(warning(
             "MERGED_CELLS_FLATTENED",
             "Merged table cells are written as separate cells; merge ranges are not kept.",
+        ));
+    }
+    if renderer.nested_tables > 0 {
+        warnings.push(warning(
+            "NESTED_TABLE_FLATTENED",
+            &format!(
+                "{} nested table(s) were flattened into the containing cell; their table structure is not kept.",
+                renderer.nested_tables
+            ),
         ));
     }
     if renderer.missing_images > 0 {
@@ -505,6 +518,7 @@ struct Renderer {
     list_items: usize,
     non_decimal_lists: usize,
     merged_cells: bool,
+    nested_tables: usize,
     tables: usize,
     footnotes: Vec<String>,
     endnotes: Vec<String>,
@@ -678,6 +692,22 @@ impl Renderer {
         zip: &mut ZipArchive<Cursor<&[u8]>>,
         table: &Element,
     ) -> Result<(), ConvertError> {
+        let rows = self.table_rows(zip, table, 0)?;
+        let rendered = markdown_table(&rows);
+        if !rendered.is_empty() {
+            self.blocks.push(rendered);
+            self.tables += 1;
+        }
+        Ok(())
+    }
+
+    /// Read table rows and cells. `depth` is the nesting depth of this table.
+    fn table_rows(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        table: &Element,
+        depth: usize,
+    ) -> Result<Vec<Vec<String>>, ConvertError> {
         let mut rows: Vec<Vec<String>> = Vec::new();
         let mut row_elements = Vec::new();
         collect_table_rows(table, &mut row_elements);
@@ -704,7 +734,7 @@ impl Renderer {
                 let value = if cell.name == "covered-table-cell" {
                     String::new()
                 } else {
-                    self.cell(zip, cell)?
+                    self.cell(zip, cell, depth)?
                 };
                 let count = repeat(&cell, "number-columns-repeated");
                 for _ in 0..count {
@@ -724,43 +754,75 @@ impl Renderer {
                 rows.push(cells.clone());
             }
         }
-
-        let rendered = markdown_table(&rows);
-        if !rendered.is_empty() {
-            self.blocks.push(rendered);
-            self.tables += 1;
-        }
-        Ok(())
+        Ok(rows)
     }
 
+    /// Read one table cell. A nested table becomes extra lines in the same
+    /// cell so its text is kept even though Markdown tables cannot nest.
     fn cell(
         &mut self,
         zip: &mut ZipArchive<Cursor<&[u8]>>,
         cell: &Element,
+        depth: usize,
     ) -> Result<String, ConvertError> {
-        let mut out = String::new();
+        let mut parts: Vec<String> = Vec::new();
+        let mut paragraph_text = String::new();
+        let mut has_nested = false;
         for node in &cell.children {
             match node {
-                Node::Text(text) => out.push_str(text),
+                Node::Text(text) => {
+                    let text = text.trim();
+                    if !text.is_empty() {
+                        paragraph_text.push_str(text);
+                    }
+                }
                 Node::Element(element) if element.name == "p" || element.name == "h" => {
                     let text = self.inline(zip, element)?;
                     let text = text.trim();
                     if !text.is_empty() {
-                        if !out.trim().is_empty() {
-                            out.push(' ');
+                        if !paragraph_text.trim().is_empty() {
+                            paragraph_text.push(' ');
                         }
-                        out.push_str(text);
+                        paragraph_text.push_str(text);
+                    }
+                }
+                Node::Element(element) if element.name == "table" => {
+                    self.nested_tables += 1;
+                    let rendered = if depth >= MAX_TABLE_DEPTH {
+                        collapse_whitespace(&element.text())
+                    } else {
+                        let rows = self.table_rows(zip, element, depth + 1)?;
+                        rows.iter()
+                            .filter(|row| row.iter().any(|cell| !cell.trim().is_empty()))
+                            .map(|row| row.join(" | "))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    };
+                    if !rendered.is_empty() {
+                        if !paragraph_text.trim().is_empty() {
+                            parts.push(std::mem::take(&mut paragraph_text));
+                        }
+                        parts.push(rendered);
+                        has_nested = true;
                     }
                 }
                 Node::Element(element) if element.name == "annotation" => {
-                    out.push_str(&self.annotation_marker(zip, element)?);
+                    paragraph_text.push_str(&self.annotation_marker(zip, element)?);
                 }
                 Node::Element(element) => {
-                    out.push_str(&self.inline(zip, element)?);
+                    paragraph_text.push_str(&self.inline(zip, element)?);
                 }
             }
         }
-        Ok(out.trim().to_string())
+        if !paragraph_text.trim().is_empty() {
+            parts.push(paragraph_text);
+        }
+        let joined = if has_nested {
+            parts.join("\n")
+        } else {
+            parts.join(" ")
+        };
+        Ok(joined.trim().to_string())
     }
 
     fn inline(

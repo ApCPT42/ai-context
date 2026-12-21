@@ -251,6 +251,9 @@ setiap paket.
 - Sel tabel gabungan ditulis sebagai sel terpisah. Kolom berikutnya tetap pada
   posisinya, dan sel gabungan menjadi sel kosong. Peringatan:
   `MERGED_CELLS_FLATTENED`.
+- Tabel bersarang ditulis sebagai teks di dalam sel induk. Baris dipisah
+  `<br>` dan sel dipisah `\|` (pipe yang di-escape). Struktur tabel bersarang
+  tidak dipertahankan. Peringatan: `NESTED_TABLE_FLATTENED`.
 - Teks tebal, miring, dan coret dari `text:span` dan style karakter ditulis
   dengan penanda Markdown `**tebal**`, `*miring*`, dan `~~coret~~`. Style
   induk (`style:parent-style-name`) ikut dibaca.
@@ -438,3 +441,6 @@ setiap paket.
   Romawi besar sekarang dipertahankan, termasuk dari file ODT nyata
   LibreOffice. Sebelumnya format itu ditulis sebagai angka desimal dengan
   peringatan `LIST_FORMAT_SIMPLIFIED`.
+- Tabel bersarang ODT sekarang ditulis sebagai teks di dalam sel induk dengan
+  peringatan `NESTED_TABLE_FLATTENED`, termasuk dari file ODT nyata
+  LibreOffice. Sebelumnya isi tabel bersarang hilang tanpa peringatan.

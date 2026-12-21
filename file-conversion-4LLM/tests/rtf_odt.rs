@@ -1450,6 +1450,109 @@ fn real_odt_table_header_rows_are_extracted() {
 }
 
 #[test]
+fn odt_nested_table_is_flattened_into_the_cell() {
+    let root = TempRoot::new("odt-nested-table");
+    let output = root.output();
+    let content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">
+<office:body><office:text>
+  <table:table>
+    <table:table-row>
+      <table:table-cell><text:p>Kelompok</text:p></table:table-cell>
+      <table:table-cell><text:p>Total</text:p></table:table-cell>
+    </table:table-row>
+    <table:table-row>
+      <table:table-cell>
+        <text:p>Rincian</text:p>
+        <table:table>
+          <table:table-row>
+            <table:table-cell><text:p>Komponen</text:p></table:table-cell>
+            <table:table-cell><text:p>Nilai</text:p></table:table-cell>
+          </table:table-row>
+          <table:table-row>
+            <table:table-cell><text:p>A</text:p></table:table-cell>
+            <table:table-cell><text:p>10</text:p></table:table-cell>
+          </table:table-row>
+        </table:table>
+        <text:p>Selesai</text:p>
+      </table:table-cell>
+      <table:table-cell><text:p>10</text:p></table:table-cell>
+    </table:table-row>
+  </table:table>
+</office:text></office:body>
+</office:document-content>"#;
+    let bytes = package_bytes(&[
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.text",
+        ),
+        ("content.xml", content.as_bytes()),
+    ]);
+    let source = root.file("bersarang.odt", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-odt-nested-table",
+    ))
+    .unwrap();
+
+    let markdown = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        markdown,
+        "| Kelompok | Total |\n| --- | --- |\n| Rincian<br>Komponen \\| Nilai<br>A \\| 10<br>Selesai | 10 |\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial, "{:?}", manifest.warnings);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "NESTED_TABLE_FLATTENED"
+                && warning.message.contains("1 nested table(s)")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn real_odt_nested_table_is_flattened() {
+    let root = TempRoot::new("real-odt-nested-table");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("odt_nested_table.odt");
+    let source = root.file("bersarang.odt", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-odt-nested-table",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("# Laporan tabel bersarang"), "{content}");
+    assert!(
+        content.contains("Rincian<br>Komponen \\| Nilai<br>A \\| 10<br>Selesai"),
+        "{content}"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial, "{:?}", manifest.warnings);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "NESTED_TABLE_FLATTENED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
 fn broken_rtf_and_odt_leave_no_package() {
     let root = TempRoot::new("broken");
     let output = root.output();
