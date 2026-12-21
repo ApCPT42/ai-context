@@ -16,6 +16,7 @@ pub(crate) mod odt;
 pub(crate) mod pdf;
 pub(crate) mod pptx;
 pub(crate) mod rtf;
+pub(crate) mod smartart;
 pub(crate) mod text;
 pub(crate) mod xls;
 pub(crate) mod xlsx;

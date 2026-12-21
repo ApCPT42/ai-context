@@ -3,7 +3,8 @@
 Hasil uji nyata pada 14-15 Desember 2026 di Windows x64. File uji dibuat dengan
 python-docx, XlsxWriter, python-pptx, dan ekspor PDF LibreOffice. File uji objek tertanam juga dibuat dengan Word, PowerPoint 2007, dan LibreOffice. File
 uji header/footer dibuat dengan Word lalu dikonversi ke ODT dengan LibreOffice. File
-uji objek tertanam RTF dibuat dengan Word 2007 berisi objek Excel.
+uji objek tertanam RTF dibuat dengan Word 2007 berisi objek Excel. File uji
+SmartArt memakai contoh dari Apache POI dan python-docx.
 Semua file memakai isi yang umum dipakai orang: heading, teks tebal/miring,
 daftar, tabel, gambar, angka, tanggal, formula, chart, dan catatan pembicara.
 
@@ -41,6 +42,10 @@ setiap paket.
   treemap, sunburst, funnel, box and whisker, histogram, Pareto) juga diekstrak.
   Gambar chart tidak dirender. Peringatan: `CHART_RENDER_UNAVAILABLE`. Chart
   yang tidak dapat dibaca ditandai `CHARTS_NOT_EXTRACTED`.
+- Teks SmartArt diekstrak dari data diagram (`dgm:dataModel`) dalam urutan
+  node, dipisah `; `. Titik tata letak (`parTrans`, `sibTrans`, `pres`, `doc`)
+  dilewati. Diagram yang part datanya hilang atau rusak memberi peringatan
+  `SMARTART_NOT_EXTRACTED`.
 - Objek tertanam (OLE) disalin ke `embeddings/` dan dicatat di
   `metadata/embeddings.json`. File yang didukung (DOCX, PPTX, XLSX, XLS, PDF,
   ODT, RTF, teks, CSV, JSON, XML, HTML) dikonversi ke `embedded/<n>/` dan
@@ -154,6 +159,10 @@ setiap paket.
   Gambar chart tidak dirender. Peringatan: `CHART_RENDER_UNAVAILABLE`.
 - Chart yang tidak dapat dibaca ditandai `CHARTS_NOT_EXTRACTED`. Teks di slide
   tetap ada.
+- Teks SmartArt diekstrak dari data diagram (`dgm:dataModel`) dalam urutan
+  node, dipisah `; `. Titik tata letak (`parTrans`, `sibTrans`, `pres`, `doc`)
+  dilewati. Diagram yang part datanya hilang atau rusak memberi peringatan
+  `SMARTART_NOT_EXTRACTED`.
 - Komentar slide legacy dan modern diekstrak ke bagian `### Comments`.
   Komentar legacy ditulis `- Nama: isi`. Thread modern ditulis sebagai bullet
   utama dengan balasan menjorok `  - Nama: balasan`; status selesai ditandai
@@ -388,3 +397,6 @@ setiap paket.
   `draw:object` ke `embeddings/` dan `embedded/<n>/`, termasuk spreadsheet ODF
   dan PDF nyata hasil konversi LibreOffice. Sebelumnya objek hilang tanpa
   peringatan.
+- Teks SmartArt DOCX dan PPTX sekarang diekstrak dari `dgm:dataModel` ke
+  Markdown, termasuk file nyata PowerPoint dan python-docx. Titik tata letak
+  tidak ikut ditulis. Sebelumnya teks SmartArt hilang tanpa peringatan.

@@ -740,6 +740,105 @@ fn real_pptx_inline_formatting_is_extracted() {
 }
 
 #[test]
+fn real_docx_smartart_text_is_extracted() {
+    let root = TempRoot::new("real-docx-smartart");
+    let output = root.output();
+    let source = root.file("diagram.docx", &real_fixture("smartart.docx"));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-docx-smartart",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Alpha; Beta; Gamma"), "{content}");
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("SmartArt diagrams extracted: 1."), "{readme}");
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "SMARTART_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn real_pptx_smartart_text_is_extracted() {
+    let root = TempRoot::new("real-pptx-smartart");
+    let output = root.output();
+    let source = root.file("diagram.pptx", &real_fixture("smartart.pptx"));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-pptx-smartart",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("This file contains a SmartArt diagram"), "{content}");
+    assert!(content.contains("abc; def; ghi"), "{content}");
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("SmartArt diagrams extracted: 1."), "{readme}");
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    assert!(
+        !manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "SMARTART_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn missing_smartart_part_gives_a_warning() {
+    let root = TempRoot::new("docx-smartart-missing");
+    let output = root.output();
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram">
+<w:body>
+  <w:p><w:r><w:t>Laporan</w:t></w:r></w:p>
+  <w:p><w:r><w:drawing><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:relIds r:dm="rId9"/></a:graphicData></a:graphic></w:drawing></w:r></w:p>
+</w:body>
+</w:document>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId9" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/diagramData" Target="diagrams/data1.xml"/>
+</Relationships>"#;
+    let bytes = package_bytes(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+    ]);
+    let source = root.file("diagram.docx", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-smartart-missing",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Laporan"), "{content}");
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial, "{:?}", manifest.warnings);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "SMARTART_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
 fn converts_docx_to_markdown_tables_and_images() {
     let root = TempRoot::new("docx");
     let output = root.output();

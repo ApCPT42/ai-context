@@ -6,6 +6,7 @@ use zip::ZipArchive;
 
 use super::charts::parse_chart;
 use super::embedded::{EmbeddedOutcome, EmbeddedStore};
+use super::smartart::parse_diagram;
 use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
 use crate::error::ConvertError;
 use crate::manifest::OcrLanguage;
@@ -68,6 +69,8 @@ pub(crate) fn convert_at_depth(
         chart_files: Vec::new(),
         chart_paths: Vec::new(),
         chart_failures: 0,
+        smartart_count: 0,
+        smartart_failures: 0,
         embedded: EmbeddedStore::default(),
         ocr_language,
         depth,
@@ -158,6 +161,15 @@ pub(crate) fn convert_at_depth(
             &format!(
                 "{} chart(s) could not be read; their slide text is kept.",
                 renderer.chart_failures
+            ),
+        ));
+    }
+    if renderer.smartart_failures > 0 {
+        warnings.push(warning(
+            "SMARTART_NOT_EXTRACTED",
+            &format!(
+                "{} SmartArt diagram(s) could not be read; their text is missing.",
+                renderer.smartart_failures
             ),
         ));
     }
@@ -354,6 +366,12 @@ pub(crate) fn convert_at_depth(
     if comment_count > 0 {
         summary.push(format!("Slide comments extracted: {comment_count}."));
     }
+    if renderer.smartart_count > 0 {
+        summary.push(format!(
+            "SmartArt diagrams extracted: {}.",
+            renderer.smartart_count
+        ));
+    }
     if let Some(line) = embedded_summary {
         summary.push(line);
     }
@@ -392,6 +410,8 @@ struct Renderer {
     chart_files: Vec<OutputFile>,
     chart_paths: Vec<String>,
     chart_failures: usize,
+    smartart_count: usize,
+    smartart_failures: usize,
     embedded: EmbeddedStore,
     ocr_language: OcrLanguage,
     depth: usize,
@@ -631,6 +651,24 @@ impl Renderer {
             }
             if !rows.is_empty() {
                 slide.blocks.push(markdown_table(&rows));
+            }
+        }
+        if let Some(rel_ids) = find_element(frame, "relIds") {
+            let target = rel_ids
+                .attr("dm")
+                .and_then(|id| rels.get(id))
+                .and_then(|rel| ooxml::resolve_target(part, &rel.target));
+            let texts = target
+                .as_deref()
+                .and_then(|diagram_part| ooxml::part_text(zip, diagram_part).ok().flatten())
+                .and_then(|xml| parse_diagram(&xml).ok());
+            match texts {
+                Some(texts) if !texts.is_empty() => {
+                    slide.blocks.push(texts.join("; "));
+                    self.smartart_count += 1;
+                }
+                Some(_) => {}
+                None => self.smartart_failures += 1,
             }
         }
         if let Some(chart) = find_element(frame, "chart") {

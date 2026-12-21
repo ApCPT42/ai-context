@@ -6,6 +6,7 @@ use zip::ZipArchive;
 
 use super::charts::parse_chart;
 use super::embedded::{EmbeddedOutcome, EmbeddedStore};
+use super::smartart::parse_diagram;
 use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
 use crate::error::ConvertError;
 use crate::manifest::OcrLanguage;
@@ -64,6 +65,8 @@ pub(crate) fn convert_at_depth(
         chart_files: Vec::new(),
         chart_paths: Vec::new(),
         chart_failures: 0,
+        smartart_count: 0,
+        smartart_failures: 0,
         embedded: EmbeddedStore::default(),
         ocr_language,
         depth,
@@ -123,6 +126,15 @@ pub(crate) fn convert_at_depth(
             &format!(
                 "{} chart(s) could not be read; their surrounding text is kept.",
                 renderer.chart_failures
+            ),
+        ));
+    }
+    if renderer.smartart_failures > 0 {
+        warnings.push(warning(
+            "SMARTART_NOT_EXTRACTED",
+            &format!(
+                "{} SmartArt diagram(s) could not be read; their text is missing.",
+                renderer.smartart_failures
             ),
         ));
     }
@@ -306,6 +318,12 @@ pub(crate) fn convert_at_depth(
     if charts_extracted > 0 {
         summary.push(format!("Charts extracted: {charts_extracted}."));
     }
+    if renderer.smartart_count > 0 {
+        summary.push(format!(
+            "SmartArt diagrams extracted: {}.",
+            renderer.smartart_count
+        ));
+    }
     if extracted_notes > 0 {
         summary.push(format!(
             "Footnotes extracted: {}, endnotes extracted: {}.",
@@ -353,6 +371,8 @@ struct Renderer {
     chart_files: Vec<OutputFile>,
     chart_paths: Vec<String>,
     chart_failures: usize,
+    smartart_count: usize,
+    smartart_failures: usize,
     embedded: EmbeddedStore,
     ocr_language: OcrLanguage,
     depth: usize,
@@ -616,6 +636,14 @@ impl Renderer {
                 }
             }
             "drawing" | "pict" | "object" => self.drawing(zip, element, out)?,
+            "AlternateContent" => {
+                if let Some(branch) = element
+                    .child("Choice")
+                    .or_else(|| element.child("Fallback"))
+                {
+                    out.push_str(&self.inline(zip, branch)?);
+                }
+            }
             "txbxContent" => {
                 let text = self.inline(zip, element)?;
                 out.push_str(&collapse_whitespace(&text));
@@ -704,8 +732,14 @@ impl Renderer {
         let mut has_embedded = false;
         let mut embedded_id: Option<String> = None;
         let mut prog_id: Option<String> = None;
+        let mut smartart_id: Option<String> = None;
 
         drawing.walk(&mut |element| match element.name.as_str() {
+            "relIds" => {
+                if smartart_id.is_none() {
+                    smartart_id = element.attr("dm").map(str::to_string);
+                }
+            }
             "chart" => {
                 has_chart = true;
                 if chart_id.is_none() {
@@ -810,6 +844,28 @@ impl Renderer {
                     }
                 }
                 None => self.embedded.skip(),
+            }
+        }
+
+        if let Some(id) = smartart_id {
+            let target = self
+                .rels
+                .get(&id)
+                .and_then(|rel| ooxml::resolve_target(&self.part, &rel.target));
+            let texts = target
+                .as_deref()
+                .and_then(|part| ooxml::part_text(zip, part).ok().flatten())
+                .and_then(|xml| parse_diagram(&xml).ok());
+            match texts {
+                Some(texts) if !texts.is_empty() => {
+                    if !out.is_empty() && !out.ends_with(' ') && !out.ends_with('\n') {
+                        out.push(' ');
+                    }
+                    out.push_str(&texts.join("; "));
+                    self.smartart_count += 1;
+                }
+                Some(_) => {}
+                None => self.smartart_failures += 1,
             }
         }
 
@@ -1312,6 +1368,8 @@ mod tests {
             chart_files: Vec::new(),
             chart_paths: Vec::new(),
             chart_failures: 0,
+            smartart_count: 0,
+            smartart_failures: 0,
             embedded: EmbeddedStore::default(),
             ocr_language: OcrLanguage::Id,
             depth: 0,
