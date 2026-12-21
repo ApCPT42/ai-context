@@ -5,7 +5,8 @@ python-docx, XlsxWriter, python-pptx, dan ekspor PDF LibreOffice. File uji objek
 uji header/footer dibuat dengan Word lalu dikonversi ke ODT dengan LibreOffice. File
 uji objek tertanam RTF dibuat dengan Word 2007 berisi objek Excel. File uji
 SmartArt memakai contoh dari Apache POI dan python-docx. File uji sel gabungan
-ODT dibuat dengan LibreOffice.
+ODT dibuat dengan LibreOffice. File uji daftar lama RTF memakai format `\pn`
+sesuai spesifikasi RTF 1.5.
 Semua file memakai isi yang umum dipakai orang: heading, teks tebal/miring,
 daftar, tabel, gambar, angka, tanggal, formula, chart, dan catatan pembicara.
 
@@ -203,8 +204,10 @@ setiap paket.
   dan baris `[^n]: isi` di bagian akhir.
 - Daftar memakai label dari `listtext`/`pntext`, atau tabel daftar RTF
   (`listtable`/`listoverridetable`) dengan format desimal, Romawi, huruf, dan
-  bullet. Daftar format lama `\pn` tetap memberi peringatan
-  `LIST_NUMBERING_NOT_EXTRACTED`.
+  bullet. Daftar format lama `\pn` juga diekstrak: label diambil dari `pntext`
+  bila ada, atau dibuat dari `\pnlvlblt`/`\pnlvlbody`, `\pnstart`, dan format
+  angka (`\pndec`, `\pnucrm`, `\pnlcrm`, `\pnucltr`, `\pnlcltr`). Grup `\pn`
+  yang tidak dikenali tetap memberi peringatan `LIST_NUMBERING_NOT_EXTRACTED`.
 - Komentar/annotasi diekstrak ke bagian `## Comments` dengan penanda `[^c1]`,
   `[^c2]`, dan seterusnya pada teks, serta baris `[^c1]: Nama: isi` di bagian
   akhir. Isi beberapa paragraf digabung menjadi satu baris. Nama penulis
@@ -414,3 +417,7 @@ setiap paket.
 - Sel tabel gabungan ODT sekarang ditulis datar dengan peringatan
   `MERGED_CELLS_FLATTENED`, sama seperti DOCX, PPTX, dan RTF, termasuk dari file
   ODT nyata LibreOffice. Sebelumnya sel gabungan ditulis tanpa peringatan.
+- Daftar format lama RTF (`\pn`) sekarang diekstrak, termasuk bullet, angka,
+  huruf, Romawi, nomor mulai, dan daftar tanpa grup `pntext`. Sebelumnya
+  kelompok `\pn` dilewati dan hanya memberi peringatan
+  `LIST_NUMBERING_NOT_EXTRACTED`.

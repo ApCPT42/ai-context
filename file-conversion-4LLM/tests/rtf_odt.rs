@@ -594,6 +594,73 @@ fn rtf_extracts_list_numbering_and_labels() {
 }
 
 #[test]
+fn rtf_extracts_legacy_pn_lists() {
+    let root = TempRoot::new("rtf-legacy-list");
+    let output = root.output();
+    let rtf = br#"{\rtf1\ansi
+\pard{\pntext 1.\tab}{\*\pn\pnlvlbody\pnindent0\pnstart1\pndec{\pntxta.}}Satu\par
+\pard{\pntext 2.\tab}{\*\pn\pnlvlbody\pnindent0\pnstart1\pndec{\pntxta.}}Dua\par
+\pard{\*\pn\pnlvlblt{\pntxtb\'B7}}Bullet\par
+\pard Biasa.\par
+\pard{\*\pn\pnlvlbody\pnstart3\pnucltr{\pntxta.}}Huruf\par
+}"#;
+    let source = root.file("lama.rtf", rtf);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-rtf-legacy-list",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        content,
+        "1. Satu\n\n2. Dua\n\n- Bullet\n\nBiasa.\n\nC. Huruf\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "LIST_NUMBERING_NOT_EXTRACTED")
+    );
+}
+
+#[test]
+fn real_rtf_legacy_pn_lists_are_extracted() {
+    let root = TempRoot::new("real-rtf-legacy-list");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("rtf_legacy_list.rtf");
+    let source = root.file("lama.rtf", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-rtf-legacy-list",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        content,
+        "Laporan daftar lama\n\n1. Butir satu\n\n2. Butir dua\n\na. Huruf satu\n\ni. Romawi satu\n\n- Bullet satu\n\nTeks biasa.\n\nIV. Tanpa pntext\n\nV. Tanpa pntext dua\n\n- Bullet tanpa pntext\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "LIST_NUMBERING_NOT_EXTRACTED")
+    );
+}
+
+#[test]
 fn rtf_extracts_footnotes_and_endnotes() {
     let root = TempRoot::new("rtf-notes");
     let output = root.output();

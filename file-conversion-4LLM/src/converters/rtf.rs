@@ -51,7 +51,7 @@ pub(crate) fn convert_at_depth(
         warnings.push(warning(
             "LIST_NUMBERING_NOT_EXTRACTED",
             &format!(
-                "{} legacy list group(s) could not be fully extracted; fallback list markers were used.",
+                "{} legacy list group(s) could not be read; fallback list markers were used.",
                 parsed.legacy_lists
             ),
         ));
@@ -392,6 +392,32 @@ impl Default for ListLevelInfo {
     }
 }
 
+#[derive(Clone, Copy)]
+struct LegacyListInfo {
+    bullet: bool,
+    nfc: i32,
+    start: i32,
+    level: usize,
+}
+
+impl Default for LegacyListInfo {
+    fn default() -> Self {
+        Self {
+            bullet: false,
+            nfc: 0,
+            start: 1,
+            level: 0,
+        }
+    }
+}
+
+struct LegacyListDef {
+    depth: usize,
+    info: LegacyListInfo,
+    recognized: bool,
+    continuation: bool,
+}
+
 struct Parser<'a> {
     input: &'a [u8],
     index: usize,
@@ -448,6 +474,8 @@ struct Parser<'a> {
     list_level: usize,
     pending_list_label: String,
     list_counters: HashMap<(i32, usize), i32>,
+    legacy_def: Option<LegacyListDef>,
+    legacy_list: Option<LegacyListInfo>,
     codepage: Option<u32>,
 }
 
@@ -513,6 +541,8 @@ impl<'a> Parser<'a> {
             list_level: 0,
             pending_list_label: String::new(),
             list_counters: HashMap::new(),
+            legacy_def: None,
+            legacy_list: None,
             codepage: None,
         }
     }
@@ -553,6 +583,14 @@ impl<'a> Parser<'a> {
                     }
                     if self.list_def_mode.is_some() && self.list_def_depth == self.stack.len() {
                         self.finish_list_def();
+                    }
+                    if self
+                        .legacy_def
+                        .as_ref()
+                        .is_some_and(|def| def.depth == self.stack.len())
+                        && let Some(def) = self.legacy_def.take()
+                    {
+                        self.finish_legacy_def(def);
                     }
                     let closing_destination = self
                         .destination
@@ -803,6 +841,7 @@ impl<'a> Parser<'a> {
                         | "objclass"
                         | "objdata"
                         | "shpinst"
+                        | "pn"
                 ) {
                     self.mark_group_skipped();
                 }
@@ -881,6 +920,10 @@ impl<'a> Parser<'a> {
             self.list_def_word(word, param);
             return;
         }
+        if self.legacy_def.is_some() {
+            self.legacy_word(word, param);
+            return;
+        }
 
         if is_skipped_destination(word) {
             self.mark_group_skipped();
@@ -933,6 +976,7 @@ impl<'a> Parser<'a> {
                 self.current_ls = None;
                 self.list_level = 0;
                 self.pending_list_label.clear();
+                self.legacy_list = None;
                 self.in_table = false;
             }
             "pict" => self.begin_pict(),
@@ -987,8 +1031,15 @@ impl<'a> Parser<'a> {
                 }
             }
             "pn" => {
-                self.legacy_lists += 1;
                 self.mark_group_skipped();
+                if self.legacy_def.is_none() {
+                    self.legacy_def = Some(LegacyListDef {
+                        depth: self.stack.len(),
+                        info: LegacyListInfo::default(),
+                        recognized: false,
+                        continuation: false,
+                    });
+                }
             }
             "cell" => {
                 if self.in_table || !self.table_row.is_empty() {
@@ -1014,6 +1065,7 @@ impl<'a> Parser<'a> {
                     self.current_ls = None;
                     self.list_level = 0;
                     self.pending_list_label.clear();
+                    self.legacy_list = None;
                 }
             }
             "bin" => self.skip_binary(param),
@@ -1227,6 +1279,77 @@ impl<'a> Parser<'a> {
         self.current_override_list_id = None;
     }
 
+    fn legacy_word(&mut self, word: &str, param: Option<i32>) {
+        let Some(def) = self.legacy_def.as_mut() else {
+            return;
+        };
+        match word {
+            "pnlvlblt" => {
+                def.info.bullet = true;
+                def.info.nfc = 23;
+                def.recognized = true;
+            }
+            "pnlvlbody" => {
+                def.info.bullet = false;
+                def.recognized = true;
+            }
+            "pnlvlcont" => {
+                def.continuation = true;
+                def.recognized = true;
+            }
+            "pnlvl" => {
+                if let Some(level) = param {
+                    def.info.level = (level - 1).clamp(0, 8) as usize;
+                }
+                def.recognized = true;
+            }
+            "pndec" | "pnord" | "pnordt" | "pncard" => {
+                def.info.bullet = false;
+                def.info.nfc = 0;
+                def.recognized = true;
+            }
+            "pnucrm" => {
+                def.info.bullet = false;
+                def.info.nfc = 1;
+                def.recognized = true;
+            }
+            "pnlcrm" => {
+                def.info.bullet = false;
+                def.info.nfc = 2;
+                def.recognized = true;
+            }
+            "pnucltr" => {
+                def.info.bullet = false;
+                def.info.nfc = 3;
+                def.recognized = true;
+            }
+            "pnlcltr" => {
+                def.info.bullet = false;
+                def.info.nfc = 4;
+                def.recognized = true;
+            }
+            "pnstart" => {
+                if let Some(start) = param {
+                    def.info.start = start.max(1);
+                }
+                def.recognized = true;
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_legacy_def(&mut self, def: LegacyListDef) {
+        if def.continuation {
+            self.legacy_list = None;
+            return;
+        }
+        if def.recognized {
+            self.legacy_list = Some(def.info);
+        } else {
+            self.legacy_lists += 1;
+        }
+    }
+
     fn begin_pict(&mut self) {
         if self.pict.is_some() {
             return;
@@ -1295,14 +1418,17 @@ impl<'a> Parser<'a> {
 
     fn list_marker(&mut self, label: &str) -> Option<String> {
         let info = self.current_list_level_info();
+        let legacy = self.legacy_list;
         if label.is_empty()
             && self.current_ls.is_none()
             && self.list_level == 0
             && info.is_none()
+            && legacy.is_none()
         {
             return None;
         }
-        let indent = "  ".repeat(self.list_level.min(8));
+        let level = legacy.map(|item| item.level).unwrap_or(self.list_level).min(8);
+        let indent = "  ".repeat(level);
         let marker = if !label.is_empty() {
             if is_bullet_label(label) {
                 "-".to_string()
@@ -1310,17 +1436,23 @@ impl<'a> Parser<'a> {
                 label.to_string()
             }
         } else {
-            let info = info.unwrap_or_default();
+            let info = match legacy {
+                Some(item) => ListLevelInfo {
+                    nfc: if item.bullet { 23 } else { item.nfc },
+                    start: item.start,
+                },
+                None => info.unwrap_or_default(),
+            };
             if info.nfc == 23 || info.nfc == 255 {
                 "-".to_string()
             } else {
                 let ls = self.current_ls.unwrap_or(0);
-                for level in (self.list_level + 1)..=8 {
-                    self.list_counters.remove(&(ls, level));
+                for deeper in (level + 1)..=8 {
+                    self.list_counters.remove(&(ls, deeper));
                 }
                 let counter = self
                     .list_counters
-                    .entry((ls, self.list_level))
+                    .entry((ls, level))
                     .or_insert(info.start.max(1));
                 let number = *counter;
                 *counter = counter.saturating_add(1);
@@ -1508,6 +1640,7 @@ impl<'a> Parser<'a> {
             .join("\n");
         let text = text.trim();
         let list_label = std::mem::take(&mut self.pending_list_label);
+        let mut list_item = false;
 
         if !text.is_empty() {
             if let Some(level) = self.heading.take() {
@@ -1517,10 +1650,15 @@ impl<'a> Parser<'a> {
             } else if let Some(marker) = self.list_marker(&list_label) {
                 self.blocks.push(format!("{marker} {text}"));
                 self.list_items += 1;
+                list_item = true;
             } else {
                 self.blocks.push(text.to_string());
             }
             self.paragraphs += 1;
+        }
+        let had_legacy = self.legacy_list.take().is_some();
+        if !list_item && (had_legacy || list_label.is_empty()) && self.current_ls.is_none() {
+            self.list_counters.retain(|(ls, _), _| *ls != 0);
         }
 
         self.heading = None;
