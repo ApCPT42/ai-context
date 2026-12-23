@@ -11,6 +11,8 @@ const SAMPLE: &[u8] = include_bytes!("fixtures/sample.xls");
 const FEATURES: &[u8] = include_bytes!("fixtures/xls_features.xls");
 const FORMATS: &[u8] = include_bytes!("fixtures/xls_formats.xls");
 const IMAGES: &[u8] = include_bytes!("fixtures/xls_images.xls");
+const CHARTS: &[u8] = include_bytes!("fixtures/xls_charts.xls");
+const SCATTER: &[u8] = include_bytes!("fixtures/xls_scatter.xls");
 
 struct TempRoot {
     path: PathBuf,
@@ -174,12 +176,12 @@ fn real_xls_merged_cells_and_comments_are_extracted() {
         .find(|warning| warning.code == "LEGACY_XLS_LIMITS")
         .unwrap();
     assert!(
-        limits.message.contains("merged cells, comments, cell display formats, and images"),
+        limits.message.contains("comments, cell display formats, images, and chart data"),
         "{}",
         limits.message
     );
     assert!(
-        limits.message.contains("Charts are not extracted"),
+        limits.message.contains("chart data"),
         "{}",
         limits.message
     );
@@ -241,8 +243,97 @@ fn real_xls_cell_display_formats_are_extracted() {
         .iter()
         .find(|warning| warning.code == "LEGACY_XLS_LIMITS")
         .unwrap();
-    assert!(limits.message.contains("Charts are not extracted"));
+    assert!(limits.message.contains("chart data"));
 }
+
+#[test]
+fn real_xls_chart_data_is_extracted() {
+    let root = TempRoot::new("charts");
+    let output = root.output();
+    let source = root.file("grafik.xls", CHARTS);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xls-charts",
+    ))
+    .unwrap();
+
+    let chart_text = fs::read_to_string(outcome.package_dir.join("charts/chart_1.json")).unwrap();
+    let chart: serde_json::Value = serde_json::from_str(&chart_text).unwrap();
+    assert_eq!(chart["schema_version"], 1);
+    assert_eq!(chart["sheet"], "Penjualan");
+    assert!(chart["anchor"].is_null());
+    assert_eq!(chart["type"], "bar");
+    assert_eq!(chart["title"], "Penjualan Bulanan");
+    assert_eq!(chart["render"], "unavailable");
+    let series = chart["series"].as_array().unwrap();
+    assert_eq!(series.len(), 2, "{chart}");
+    assert_eq!(series[0]["name_ref"], "Penjualan!$B$1");
+    assert_eq!(series[0]["category_ref"], "Penjualan!$A$2:$A$4");
+    assert_eq!(series[0]["value_ref"], "Penjualan!$B$2:$B$4");
+    assert_eq!(series[0]["cached_categories"], serde_json::json!(["Jan", "Feb", "Mar"]));
+    assert_eq!(series[0]["cached"], serde_json::json!(["10", "20", "15"]));
+    assert_eq!(series[1]["name_ref"], "Penjualan!$C$1");
+    assert_eq!(series[1]["value_ref"], "Penjualan!$C$2:$C$4");
+    assert_eq!(series[1]["cached"], serde_json::json!(["12", "18", "22"]));
+
+    let workbook: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(outcome.package_dir.join("metadata/workbook.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(workbook["chart_count"], 1);
+    assert_eq!(workbook["charts"][0]["path"], "charts/chart_1.json");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest
+            .artifacts
+            .iter()
+            .any(|item| item.kind == "chart" && item.path == "charts/chart_1.json")
+    );
+    let codes: Vec<&str> = manifest
+        .warnings
+        .iter()
+        .map(|warning| warning.code.as_str())
+        .collect();
+    assert!(codes.contains(&"CHART_RENDER_UNAVAILABLE"), "{codes:?}");
+    assert!(codes.contains(&"LEGACY_XLS_LIMITS"), "{codes:?}");
+    assert!(!codes.contains(&"CHARTS_NOT_EXTRACTED"), "{codes:?}");
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Charts: 1."), "{readme}");
+}
+
+#[test]
+fn real_xls_scatter_chart_keeps_value_series() {
+    let root = TempRoot::new("scatter");
+    let output = root.output();
+    let source = root.file("sebar.xls", SCATTER);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xls-scatter",
+    ))
+    .unwrap();
+
+    let chart: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(outcome.package_dir.join("charts/chart_1.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(chart["type"], "scatter");
+    let series = chart["series"].as_array().unwrap();
+    assert_eq!(series.len(), 2, "{chart}");
+    assert_eq!(series[0]["name_ref"], "Data!$A$1");
+    assert_eq!(series[0]["value_ref"], "Data!$A$2:$A$4");
+    assert!(series[0]["category_ref"].is_null());
+    assert_eq!(series[0]["cached"], serde_json::json!(["1", "2", "3"]));
+    assert_eq!(series[0]["cached_categories"], serde_json::json!([]));
+    assert_eq!(series[1]["name_ref"], "Data!$B$1");
+    assert_eq!(series[1]["cached"], serde_json::json!(["5", "8", "6"]));
+}
+
 
 #[test]
 fn real_xls_images_are_extracted() {

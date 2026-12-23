@@ -4,6 +4,7 @@ use std::io::Cursor;
 use calamine::{Data, Reader, Xls};
 use serde_json::{Value, json};
 
+use super::charts::MAX_CACHED_POINTS;
 use super::xlsx::{builtin_format, display_number};
 use crate::converters::embedded::cfb_stream;
 use crate::converters::{Converted, OutputFile, artifact, warning, write_csv};
@@ -38,6 +39,8 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
     let mut unapplied_formats = 0usize;
     let biff = parse_biff_metadata(bytes);
     let mut image_entries: Vec<Value> = Vec::new();
+    let mut chart_entries: Vec<Value> = Vec::new();
+    let mut sheet_values: HashMap<String, Vec<Vec<String>>> = HashMap::new();
 
     for (index, name) in names.iter().enumerate() {
         let range = workbook.worksheet_range(name).map_err(|error| {
@@ -112,6 +115,7 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         for row in &mut rows {
             row.truncate(columns);
         }
+        sheet_values.insert(name.clone(), rows.clone());
 
         if rows.is_empty() || columns == 0 {
             empty_sheets.push(name.clone());
@@ -173,6 +177,54 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         }
     }
 
+    let mut chart_count = 0usize;
+    let mut chart_cache_truncated = false;
+    if let Some(metadata) = &biff {
+        for chart in &metadata.charts {
+            let series: Vec<Value> = chart
+                .series
+                .iter()
+                .map(|series| {
+                    let cached = series
+                        .value_range
+                        .as_ref()
+                        .map(|range| {
+                            chart_range_values(range, &sheet_values, &mut chart_cache_truncated)
+                        })
+                        .unwrap_or_default();
+                    let cached_categories = series
+                        .category_range
+                        .as_ref()
+                        .map(|range| {
+                            chart_range_values(range, &sheet_values, &mut chart_cache_truncated)
+                        })
+                        .unwrap_or_default();
+                    json!({
+                        "name_ref": series.name_ref,
+                        "category_ref": series.category_ref,
+                        "value_ref": series.value_ref,
+                        "cached_categories": cached_categories,
+                        "cached": cached,
+                    })
+                })
+                .collect();
+            chart_count += 1;
+            let path = format!("charts/chart_{chart_count}.json");
+            let body = json!({
+                "schema_version": 1,
+                "sheet": chart.sheet,
+                "anchor": null,
+                "type": chart.chart_type,
+                "title": chart.title,
+                "series": series,
+                "render": "unavailable",
+            });
+            push_json(&mut converted.files, &path, &body)?;
+            converted.artifacts.push(artifact("chart", &path));
+            chart_entries.push(json!({ "path": path }));
+        }
+    }
+
     let mut image_count = 0usize;
     if let Some(metadata) = &biff {
         for (index, image) in metadata.images.iter().enumerate() {
@@ -196,6 +248,8 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         "comment_count": comments_json.len(),
         "image_count": image_count,
         "images": image_entries,
+        "chart_count": chart_count,
+        "charts": chart_entries,
     });
     push_json(
         &mut converted.files,
@@ -237,6 +291,9 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
     if image_count > 0 {
         converted.summary.push(format!("Images: {image_count}."));
     }
+    if chart_count > 0 {
+        converted.summary.push(format!("Charts: {chart_count}."));
+    }
 
     if !empty_sheets.is_empty() {
         converted.warnings.push(warning(
@@ -276,8 +333,31 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             ),
         ));
     }
+    if let Some(metadata) = &biff
+        && metadata.chart_failures > 0
+    {
+        converted.warnings.push(warning(
+            "CHARTS_NOT_EXTRACTED",
+            &format!(
+                "{} chart(s) could not be read; their surrounding data is kept.",
+                metadata.chart_failures
+            ),
+        ));
+    }
+    if chart_count > 0 {
+        converted.warnings.push(warning(
+            "CHART_RENDER_UNAVAILABLE",
+            "Chart data was extracted, but the original chart image cannot be rendered.",
+        ));
+    }
+    if chart_cache_truncated {
+        converted.warnings.push(warning(
+            "CHART_CACHE_TRUNCATED",
+            "A chart had more cached points than the limit; later points were left out.",
+        ));
+    }
     let limits_message = if biff.is_some() {
-        "Legacy XLS conversion keeps cell values, formulas, merged cells, comments, cell display formats, and images. Charts are not extracted."
+        "Legacy XLS conversion keeps cell values, formulas, merged cells, comments, cell display formats, images, and chart data."
     } else {
         "Legacy XLS conversion keeps cell values and formulas. Charts, images, comments, merged cells, and cell display formats are not extracted."
     };
@@ -299,6 +379,106 @@ struct BiffMetadata {
     sheets: Vec<BiffSheetMeta>,
     images: Vec<BiffImage>,
     image_failures: usize,
+    charts: Vec<BiffChart>,
+    chart_failures: usize,
+}
+
+struct BiffChart {
+    sheet: String,
+    chart_type: String,
+    title: Option<String>,
+    series: Vec<BiffSeries>,
+}
+
+struct BiffSeries {
+    name_ref: Option<String>,
+    category_ref: Option<String>,
+    value_ref: Option<String>,
+    category_range: Option<ChartRange>,
+    value_range: Option<ChartRange>,
+}
+
+#[derive(Clone)]
+struct ChartRange {
+    sheet: String,
+    row_first: u32,
+    row_last: u32,
+    col_first: u32,
+    col_last: u32,
+}
+
+struct BoundSheet {
+    position: u32,
+    name: String,
+}
+
+struct Xti {
+    supbook: u16,
+    sheet_first: u16,
+}
+
+#[derive(Default)]
+struct FormulaContent {
+    reference: Option<ChartRange>,
+    literal: Option<String>,
+}
+
+#[derive(Default)]
+struct AiEntry {
+    rt: u8,
+    content: FormulaContent,
+    cached: Option<String>,
+}
+
+#[derive(Default)]
+struct SeriesBuilder {
+    depth: usize,
+    ais: HashMap<u8, AiEntry>,
+    last_ai: Option<u8>,
+    has_link: bool,
+    has_parent: bool,
+}
+
+impl SeriesBuilder {
+    fn into_series(self) -> Option<BiffSeries> {
+        if !self.has_link || self.has_parent {
+            return None;
+        }
+        let name = self.ais.get(&0);
+        let values = self.ais.get(&1);
+        let categories = self.ais.get(&2);
+        let name_ref = name.and_then(|entry| match entry.rt {
+            2 => entry.content.reference.as_ref().map(format_chart_ref),
+            1 => entry
+                .content
+                .literal
+                .clone()
+                .or_else(|| entry.cached.clone()),
+            _ => entry.cached.clone(),
+        });
+        let value_range = values.and_then(|entry| {
+            (entry.rt == 2)
+                .then(|| entry.content.reference.clone())
+                .flatten()
+        });
+        let value_ref = value_range.as_ref().map(format_chart_ref);
+        let category_range = categories.and_then(|entry| {
+            (entry.rt == 2)
+                .then(|| entry.content.reference.clone())
+                .flatten()
+        });
+        let category_ref = category_range.as_ref().map(format_chart_ref);
+        if name_ref.is_none() && value_ref.is_none() && category_ref.is_none() {
+            return None;
+        }
+        Some(BiffSeries {
+            name_ref,
+            category_ref,
+            value_ref,
+            category_range,
+            value_range,
+        })
+    }
 }
 
 struct BiffImage {
@@ -339,7 +519,7 @@ fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
     }
     let first_sheet = boundsheets
         .iter()
-        .map(|(position, _)| *position)
+        .map(|sheet| sheet.position)
         .min()
         .unwrap_or(u32::MAX);
     let mut custom_formats: HashMap<u16, String> = HashMap::new();
@@ -374,8 +554,13 @@ fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
             Some(code)
         }
     };
+    let xtis = parse_extern_sheets(&records, first_sheet);
+    let supbooks = parse_supbooks(&records, first_sheet);
+    let (charts, chart_failures) = collect_charts(&records, &boundsheets, &xtis, &supbooks);
     let mut sheets = Vec::new();
-    for (start_pos, name) in boundsheets {
+    for sheet in &boundsheets {
+        let start_pos = sheet.position;
+        let name = sheet.name.clone();
         let Some(start) = records
             .iter()
             .position(|(position, _, _)| *position as u32 == start_pos)
@@ -391,10 +576,25 @@ fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
         if records[index].1 == 0x0809 {
             index += 1;
         }
+        let mut depth = 1usize;
         while index < records.len() {
             let (_, id, payload) = records[index];
+            if id == 0x0809 {
+                depth += 1;
+                index += 1;
+                continue;
+            }
             if id == 0x000A {
-                break;
+                if depth == 1 {
+                    break;
+                }
+                depth -= 1;
+                index += 1;
+                continue;
+            }
+            if depth > 1 {
+                index += 1;
+                continue;
             }
             match id {
                 0x00E5 => merged.extend(parse_merged_cells(payload)),
@@ -496,6 +696,8 @@ fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
         sheets,
         images,
         image_failures,
+        charts,
+        chart_failures,
     })
 }
 
@@ -613,7 +815,7 @@ fn read_biff_records(stream: &[u8]) -> Vec<(usize, u16, &[u8])> {
     records
 }
 
-fn parse_boundsheets(records: &[(usize, u16, &[u8])]) -> Vec<(u32, String)> {
+fn parse_boundsheets(records: &[(usize, u16, &[u8])]) -> Vec<BoundSheet> {
     let mut sheets = Vec::new();
     for (_, id, payload) in records {
         if *id != 0x0085 || payload.len() < 8 {
@@ -626,7 +828,7 @@ fn parse_boundsheets(records: &[(usize, u16, &[u8])]) -> Vec<(u32, String)> {
         let high_byte = payload[7] & 0x01 != 0;
         let name = decode_biff_chars(payload, 8, length, high_byte);
         if !name.is_empty() {
-            sheets.push((position, name));
+            sheets.push(BoundSheet { position, name });
         }
     }
     sheets
@@ -710,6 +912,517 @@ fn decode_biff_chars(bytes: &[u8], offset: usize, count: usize, high_byte: bool)
             .map(|byte| char::from(*byte))
             .collect()
     }
+}
+
+fn parse_extern_sheets(records: &[(usize, u16, &[u8])], first_sheet: u32) -> Vec<Xti> {
+    let mut xtis = Vec::new();
+    for (position, id, payload) in records {
+        if *position as u32 >= first_sheet {
+            break;
+        }
+        if *id != 0x0017 {
+            continue;
+        }
+        let count = read_u16(payload, 0).unwrap_or(0) as usize;
+        for index in 0..count.min(10_000) {
+            let offset = 2 + index * 6;
+            let (Some(supbook), Some(sheet_first)) =
+                (read_u16(payload, offset), read_u16(payload, offset + 2))
+            else {
+                break;
+            };
+            xtis.push(Xti {
+                supbook,
+                sheet_first,
+            });
+        }
+    }
+    xtis
+}
+
+fn parse_supbooks(records: &[(usize, u16, &[u8])], first_sheet: u32) -> Vec<u16> {
+    records
+        .iter()
+        .take_while(|(position, _, _)| (*position as u32) < first_sheet)
+        .filter(|(_, id, payload)| *id == 0x01AE && payload.len() >= 4)
+        .filter_map(|(_, _, payload)| read_u16(payload, 2))
+        .collect()
+}
+
+fn collect_charts(
+    records: &[(usize, u16, &[u8])],
+    boundsheets: &[BoundSheet],
+    xtis: &[Xti],
+    supbooks: &[u16],
+) -> (Vec<BiffChart>, usize) {
+    let mut charts = Vec::new();
+    let mut failures = 0usize;
+    let mut index = 0usize;
+    while index < records.len() {
+        let (offset, id, payload) = records[index];
+        if id != 0x0809 || read_u16(payload, 2) != Some(0x0020) {
+            index += 1;
+            continue;
+        }
+        let start = index + 1;
+        let mut depth = 1usize;
+        let mut end = records.len();
+        let mut scan = start;
+        while scan < records.len() {
+            match records[scan].1 {
+                0x0809 => depth += 1,
+                0x000A => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        end = scan;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            scan += 1;
+        }
+        let host_sheet = boundsheets
+            .iter()
+            .filter(|sheet| sheet.position as usize <= offset)
+            .max_by_key(|sheet| sheet.position)
+            .map(|sheet| sheet.name.clone())
+            .unwrap_or_else(|| "Chart".to_string());
+        match parse_chart_substream(&records[start..end], &host_sheet, xtis, boundsheets, supbooks)
+        {
+            Some(chart) => charts.push(chart),
+            None => failures += 1,
+        }
+        index = end.saturating_add(1);
+    }
+    (charts, failures)
+}
+
+fn parse_chart_substream(
+    records: &[(usize, u16, &[u8])],
+    host_sheet: &str,
+    xtis: &[Xti],
+    boundsheets: &[BoundSheet],
+    supbooks: &[u16],
+) -> Option<BiffChart> {
+    let mut chart_type = String::new();
+    let mut title: Option<String> = None;
+    let mut pending_label_text: Option<String> = None;
+    let mut series_items: Vec<BiffSeries> = Vec::new();
+    let mut current: Option<SeriesBuilder> = None;
+    for &(_, id, payload) in records {
+        match id {
+            0x1003 => current = Some(SeriesBuilder::default()),
+            0x1033 => {
+                if let Some(builder) = current.as_mut() {
+                    builder.depth += 1;
+                }
+            }
+            0x1034 => {
+                let finished = match current.as_mut() {
+                    Some(builder) => {
+                        if builder.depth > 0 {
+                            builder.depth -= 1;
+                        }
+                        builder.depth == 0
+                    }
+                    None => false,
+                };
+                if finished
+                    && let Some(builder) = current.take()
+                    && let Some(item) = builder.into_series()
+                {
+                    series_items.push(item);
+                }
+            }
+            0x1051 => {
+                if let Some(builder) = current.as_mut()
+                    && let Some((ai_id, rt, formula)) = parse_brai(payload)
+                {
+                    let content = parse_chart_formula(
+                        formula,
+                        host_sheet,
+                        xtis,
+                        boundsheets,
+                        supbooks,
+                    );
+                    builder.ais.insert(ai_id, AiEntry { rt, content, cached: None });
+                    builder.last_ai = Some(ai_id);
+                }
+            }
+            0x100D => {
+                let text = parse_series_text(payload);
+                if let Some(builder) = current.as_mut() {
+                    if let Some(ai_id) = builder.last_ai
+                        && let Some(entry) = builder.ais.get_mut(&ai_id)
+                        && entry.cached.is_none()
+                        && !text.is_empty()
+                    {
+                        entry.cached = Some(text);
+                    }
+                } else if !text.is_empty() {
+                    pending_label_text = Some(text);
+                }
+            }
+            0x1027 => {
+                if current.is_none()
+                    && read_u16(payload, 0) == Some(1)
+                    && title.is_none()
+                    && let Some(text) = pending_label_text.take()
+                {
+                    title = Some(text);
+                }
+            }
+            0x1045 => {
+                if let Some(builder) = current.as_mut() {
+                    builder.has_link = true;
+                }
+            }
+            0x104A => {
+                if let Some(builder) = current.as_mut() {
+                    builder.has_parent = true;
+                }
+            }
+            0x1017 | 0x1018 | 0x1019 | 0x101A | 0x101B | 0x103E | 0x103F | 0x1040 | 0x1061 => {
+                if chart_type.is_empty() {
+                    chart_type = chart_type_name(id, payload).to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(builder) = current.take()
+        && let Some(item) = builder.into_series()
+    {
+        series_items.push(item);
+    }
+    if chart_type.is_empty() && series_items.is_empty() && title.is_none() {
+        return None;
+    }
+    Some(BiffChart {
+        sheet: host_sheet.to_string(),
+        chart_type,
+        title,
+        series: series_items,
+    })
+}
+
+fn chart_type_name(id: u16, payload: &[u8]) -> &'static str {
+    match id {
+        0x1017 => "bar",
+        0x1018 => "line",
+        0x1019 => {
+            if read_u16(payload, 2).is_some_and(|donut| donut > 0) {
+                "doughnut"
+            } else {
+                "pie"
+            }
+        }
+        0x101A => "area",
+        0x101B => {
+            if read_u16(payload, 4).is_some_and(|flags| flags & 0x0001 != 0) {
+                "bubble"
+            } else {
+                "scatter"
+            }
+        }
+        0x103E | 0x1040 => "radar",
+        0x103F => "surface",
+        0x1061 => "pie",
+        _ => "",
+    }
+}
+
+fn parse_brai(payload: &[u8]) -> Option<(u8, u8, &[u8])> {
+    if payload.len() < 8 {
+        return None;
+    }
+    let id = payload[0];
+    let rt = payload[1];
+    let cce = read_u16(payload, 6)? as usize;
+    let rgce = payload.get(8..8usize.checked_add(cce)?)?;
+    Some((id, rt, rgce))
+}
+
+fn parse_series_text(payload: &[u8]) -> String {
+    if payload.len() < 4 {
+        return String::new();
+    }
+    let count = payload[2] as usize;
+    let high_byte = payload[3] & 0x01 != 0;
+    decode_biff_chars(payload, 4, count, high_byte)
+}
+
+fn parse_chart_formula(
+    formula: &[u8],
+    host_sheet: &str,
+    xtis: &[Xti],
+    boundsheets: &[BoundSheet],
+    supbooks: &[u16],
+) -> FormulaContent {
+    let mut content = FormulaContent::default();
+    let mut index = 0usize;
+    while index < formula.len() {
+        let code = base_ptg(formula[index]);
+        match code {
+            0x10 | 0x15 | 0x16 => index += 1,
+            0x17 => {
+                let (Some(count), Some(flags)) = (
+                    formula.get(index + 1).copied(),
+                    formula.get(index + 2).copied(),
+                ) else {
+                    break;
+                };
+                let high_byte = flags & 0x01 != 0;
+                let width = if high_byte { 2 } else { 1 };
+                let start = index + 3;
+                let Some(length) = (count as usize).checked_mul(width) else {
+                    break;
+                };
+                let Some(end) = start
+                    .checked_add(length)
+                    .filter(|end| *end <= formula.len())
+                else {
+                    break;
+                };
+                content.literal = Some(decode_biff_chars(
+                    formula,
+                    start,
+                    count as usize,
+                    high_byte,
+                ));
+                index = end;
+            }
+            0x1C => index += 2,
+            0x1D => {
+                if let Some(value) = formula.get(index + 1) {
+                    content.literal = Some(if *value != 0 { "TRUE" } else { "FALSE" }.to_string());
+                }
+                index += 2;
+            }
+            0x1E => {
+                if let Some(value) = read_u16(formula, index + 1) {
+                    content.literal = Some(value.to_string());
+                }
+                index += 3;
+            }
+            0x1F => {
+                if let Some(slice) = formula.get(index + 1..index + 9)
+                    && let Ok(bytes) = <[u8; 8]>::try_from(slice)
+                {
+                    let value = f64::from_le_bytes(bytes);
+                    if value.is_finite() {
+                        content.literal = Some(float_text(value));
+                    }
+                }
+                index += 9;
+            }
+            0x24 => {
+                if let (Some(row), Some(col)) =
+                    (read_u16(formula, index + 1), read_u16(formula, index + 3))
+                {
+                    let col = col & 0x3fff;
+                    set_chart_reference(
+                        &mut content,
+                        host_sheet.to_string(),
+                        row as u32,
+                        row as u32,
+                        col as u32,
+                        col as u32,
+                    );
+                }
+                index += 5;
+            }
+            0x25 => {
+                if let (Some(row_first), Some(row_last), Some(col_first), Some(col_last)) = (
+                    read_u16(formula, index + 1),
+                    read_u16(formula, index + 3),
+                    read_u16(formula, index + 5),
+                    read_u16(formula, index + 7),
+                ) {
+                    set_chart_reference(
+                        &mut content,
+                        host_sheet.to_string(),
+                        row_first as u32,
+                        row_last as u32,
+                        (col_first & 0x3fff) as u32,
+                        (col_last & 0x3fff) as u32,
+                    );
+                }
+                index += 9;
+            }
+            0x2A => index += 5,
+            0x2B => index += 9,
+            0x39 => index += 7,
+            0x3A => {
+                if let (Some(xti), Some(row), Some(col)) = (
+                    read_u16(formula, index + 1),
+                    read_u16(formula, index + 3),
+                    read_u16(formula, index + 5),
+                ) && let Some(sheet) = xti_sheet(xti, xtis, boundsheets, supbooks)
+                {
+                    let col = col & 0x3fff;
+                    set_chart_reference(
+                        &mut content,
+                        sheet,
+                        row as u32,
+                        row as u32,
+                        col as u32,
+                        col as u32,
+                    );
+                }
+                index += 7;
+            }
+            0x3B => {
+                if let (
+                    Some(xti),
+                    Some(row_first),
+                    Some(row_last),
+                    Some(col_first),
+                    Some(col_last),
+                ) = (
+                    read_u16(formula, index + 1),
+                    read_u16(formula, index + 3),
+                    read_u16(formula, index + 5),
+                    read_u16(formula, index + 7),
+                    read_u16(formula, index + 9),
+                ) && let Some(sheet) = xti_sheet(xti, xtis, boundsheets, supbooks)
+                {
+                    set_chart_reference(
+                        &mut content,
+                        sheet,
+                        row_first as u32,
+                        row_last as u32,
+                        (col_first & 0x3fff) as u32,
+                        (col_last & 0x3fff) as u32,
+                    );
+                }
+                index += 11;
+            }
+            0x3C => index += 7,
+            0x3D => index += 11,
+            _ => break,
+        }
+    }
+    content
+}
+
+fn base_ptg(code: u8) -> u8 {
+    if (0x40..=0x5d).contains(&code) {
+        code - 0x20
+    } else if (0x60..=0x7d).contains(&code) {
+        code - 0x40
+    } else {
+        code
+    }
+}
+
+fn set_chart_reference(
+    content: &mut FormulaContent,
+    sheet: String,
+    row_first: u32,
+    row_last: u32,
+    col_first: u32,
+    col_last: u32,
+) {
+    if content.reference.is_some() {
+        return;
+    }
+    let (row_first, row_last) = if row_first <= row_last {
+        (row_first, row_last)
+    } else {
+        (row_last, row_first)
+    };
+    let (col_first, col_last) = if col_first <= col_last {
+        (col_first, col_last)
+    } else {
+        (col_last, col_first)
+    };
+    content.reference = Some(ChartRange {
+        sheet,
+        row_first,
+        row_last,
+        col_first,
+        col_last,
+    });
+}
+
+fn xti_sheet(
+    xti: u16,
+    xtis: &[Xti],
+    boundsheets: &[BoundSheet],
+    supbooks: &[u16],
+) -> Option<String> {
+    let entry = xtis.get(xti as usize)?;
+    if let Some(internal) = supbooks.iter().position(|code| *code == 0x0401)
+        && entry.supbook as usize != internal
+    {
+        return None;
+    }
+    let sheet = boundsheets.get(entry.sheet_first as usize)?;
+    Some(sheet.name.clone())
+}
+
+fn format_chart_ref(range: &ChartRange) -> String {
+    let sheet = chart_sheet_name(&range.sheet);
+    if range.row_first == range.row_last && range.col_first == range.col_last {
+        format!(
+            "{sheet}!{}",
+            absolute_cell_label(range.row_first, range.col_first)
+        )
+    } else {
+        format!(
+            "{sheet}!{}:{}",
+            absolute_cell_label(range.row_first, range.col_first),
+            absolute_cell_label(range.row_last, range.col_last)
+        )
+    }
+}
+
+fn absolute_cell_label(row: u32, column: u32) -> String {
+    let label = cell_label(row, column);
+    let split = label
+        .find(|ch: char| ch.is_ascii_digit())
+        .unwrap_or(label.len());
+    format!("${}${}", &label[..split], &label[split..])
+}
+
+fn chart_sheet_name(name: &str) -> String {
+    let simple = !name.is_empty()
+        && name
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.');
+    if simple {
+        name.to_string()
+    } else {
+        format!("'{}'", name.replace('\'', "''"))
+    }
+}
+
+fn chart_range_values(
+    range: &ChartRange,
+    sheets: &HashMap<String, Vec<Vec<String>>>,
+    truncated: &mut bool,
+) -> Vec<String> {
+    let Some(rows) = sheets.get(&range.sheet) else {
+        return Vec::new();
+    };
+    let mut values = Vec::new();
+    for row in range.row_first..=range.row_last {
+        for col in range.col_first..=range.col_last {
+            if values.len() >= MAX_CACHED_POINTS {
+                *truncated = true;
+                return values;
+            }
+            let value = rows
+                .get(row as usize)
+                .and_then(|line| line.get(col as usize))
+                .cloned()
+                .unwrap_or_default();
+            values.push(value);
+        }
+    }
+    values
 }
 
 fn push_json(

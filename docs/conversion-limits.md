@@ -6,7 +6,7 @@ uji header/footer dibuat dengan Word lalu dikonversi ke ODT dengan LibreOffice. 
 uji objek tertanam RTF dibuat dengan Word 2007 berisi objek Excel. File uji
 SmartArt memakai contoh dari Apache POI dan python-docx. File uji sel gabungan
 ODT dibuat dengan LibreOffice. File uji daftar lama RTF memakai format `\pn`
-sesuai spesifikasi RTF 1.5. File uji gambar XLS dibuat dengan Excel 2007.
+sesuai spesifikasi RTF 1.5. File uji gambar dan chart XLS dibuat dengan Excel 2007.
 Semua file memakai isi yang umum dipakai orang: heading, teks tebal/miring,
 daftar, tabel, gambar, angka, tanggal, formula, chart, dan catatan pembicara.
 
@@ -159,7 +159,13 @@ setiap paket.
   dan `MSODRAWING`) ke `images/` dan dicatat di `metadata/workbook.json` pada
   daftar `images`. Format lain, data rusak, atau gambar di atas 16 MiB memberi
   peringatan `IMAGES_NOT_EXTRACTED`.
-- Chart belum diekstrak. Peringatan: `LEGACY_XLS_LIMITS`.
+- Data chart diekstrak ke `charts/*.json`: tipe, judul, seri (referensi nama,
+  kategori, nilai), kategori cached, dan nilai cached. Nilai cached diambil
+  dari sel sheet yang dirujuk. Posisi anchor chart tidak diisi (`null`) dan
+  gambar chart tidak dirender. Peringatan: `CHART_RENDER_UNAVAILABLE` dan
+  `LEGACY_XLS_LIMITS`. Chart yang tidak dapat dibaca ditandai
+  `CHARTS_NOT_EXTRACTED`. Titik cached di atas batas ditandai
+  `CHART_CACHE_TRUNCATED`.
 
 ## Batas PPTX
 
@@ -347,6 +353,9 @@ setiap paket.
   selesai, waktu, mention, dan nama penulis. Fallback komentar legacy untuk
   thread yang sama dilewati agar tidak dobel. Sebelumnya komentar threaded
   dilewati dan hanya ada peringatan.
+- XLS sekarang mengekstrak data chart ke `charts/*.json`: tipe, judul, seri,
+  referensi rentang sel, serta kategori dan nilai cached dari sel yang
+  dirujuk. Sebelumnya hanya ada peringatan dan data chart hilang.
 - RTF sekarang mengekstrak catatan kaki/akhir ke `## Footnotes`/`## Endnotes`
   dan mempertahankan nomor serta label daftar. Sebelumnya catatan hilang dan
   daftar menjadi paragraf biasa.
