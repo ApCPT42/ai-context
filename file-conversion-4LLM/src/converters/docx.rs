@@ -7,7 +7,9 @@ use zip::ZipArchive;
 use super::charts::parse_chart;
 use super::embedded::{EmbeddedOutcome, EmbeddedStore};
 use super::smartart::parse_diagram;
-use crate::converters::{Converted, OutputFile, artifact, markdown_table, warning};
+use crate::converters::{
+    Converted, OutputFile, alpha_label, artifact, markdown_table, roman_numeral, warning,
+};
 use crate::error::ConvertError;
 use crate::manifest::OcrLanguage;
 use crate::ooxml::{self, MediaOutcome, MediaStore};
@@ -49,6 +51,8 @@ pub(crate) fn convert_at_depth(
         styles,
         style_numbering,
         numbering,
+        list_counters: HashMap::new(),
+        non_decimal_lists: 0,
         rels,
         footnotes,
         endnotes,
@@ -114,6 +118,15 @@ pub(crate) fn convert_at_depth(
     }
 
     let mut warnings = Vec::new();
+    if renderer.non_decimal_lists > 0 {
+        warnings.push(warning(
+            "LIST_FORMAT_SIMPLIFIED",
+            &format!(
+                "{} ordered list item(s) use an unsupported number format; the list items were written with decimal numbers.",
+                renderer.non_decimal_lists
+            ),
+        ));
+    }
     if !renderer.chart_paths.is_empty() {
         warnings.push(warning(
             "CHART_RENDER_UNAVAILABLE",
@@ -355,7 +368,9 @@ struct Renderer {
     part: String,
     styles: HashMap<String, String>,
     style_numbering: HashMap<String, (String, usize)>,
-    numbering: HashMap<String, Vec<bool>>,
+    numbering: HashMap<String, Vec<ListLevel>>,
+    list_counters: HashMap<String, Vec<Option<usize>>>,
+    non_decimal_lists: usize,
     rels: HashMap<String, ooxml::Relationship>,
     footnotes: HashMap<String, String>,
     endnotes: HashMap<String, String>,
@@ -433,14 +448,6 @@ impl Renderer {
             numbering_id = Some(style_numbering.clone());
             list_level = *style_level;
         }
-        let is_list = numbering_id.is_some();
-        let ordered = numbering_id
-            .as_deref()
-            .and_then(|id| self.numbering.get(id))
-            .and_then(|levels| levels.get(list_level))
-            .copied()
-            .unwrap_or(false);
-
         let text = self.inline(zip, paragraph)?;
         let text = collapse_whitespace(&text);
         if text.is_empty() {
@@ -450,15 +457,97 @@ impl Renderer {
         self.paragraphs += 1;
         let block = if let Some(level) = heading {
             format!("{} {text}", "#".repeat(level))
-        } else if is_list {
+        } else if let Some(id) = numbering_id.as_deref() {
             let indent = "  ".repeat(list_level);
-            let marker = if ordered { "1." } else { "-" };
+            let marker = self.list_marker(id, list_level);
             format!("{indent}{marker} {text}")
         } else {
             text
         };
         self.blocks.push(block);
         Ok(())
+    }
+
+    /// Build the label for an ordered list paragraph from the Word numbering
+    /// definition and advance the level counters.
+    fn list_marker(&mut self, num_id: &str, level: usize) -> String {
+        let Some(levels) = self.numbering.get(num_id).cloned() else {
+            return "-".to_string();
+        };
+        let Some(info) = levels.get(level).cloned() else {
+            return "-".to_string();
+        };
+        if !info.ordered {
+            return "-".to_string();
+        }
+        let start = info.start.max(1);
+        let (value, counters) = {
+            let counters = self.list_counters.entry(num_id.to_string()).or_default();
+            if counters.len() <= level {
+                counters.resize(level + 1, None);
+            }
+            let value = match counters[level] {
+                Some(previous) => previous + 1,
+                None => start,
+            };
+            counters[level] = Some(value);
+            for deeper in counters.iter_mut().skip(level + 1) {
+                *deeper = None;
+            }
+            (value, counters.clone())
+        };
+        let mut out = String::new();
+        let mut placeholder = false;
+        let chars: Vec<char> = info.level_text.chars().collect();
+        let mut index = 0;
+        while index < chars.len() {
+            if chars[index] == '%'
+                && let Some(digit) = chars.get(index + 1).and_then(|value| value.to_digit(10))
+                && (1..=9).contains(&digit)
+            {
+                placeholder = true;
+                let target_level = digit as usize - 1;
+                let sibling = levels.get(target_level);
+                let number = if target_level == level {
+                    value
+                } else {
+                    counters
+                        .get(target_level)
+                        .and_then(|value| *value)
+                        .unwrap_or_else(|| sibling.map(|level| level.start.max(1)).unwrap_or(1))
+                };
+                let format = sibling
+                    .map(|level| level.format.as_str())
+                    .unwrap_or("decimal");
+                match docx_list_label(format, number) {
+                    Some(label) => out.push_str(&label),
+                    None => {
+                        self.non_decimal_lists += 1;
+                        out.push_str(&number.to_string());
+                    }
+                }
+                index += 2;
+                continue;
+            }
+            out.push(chars[index]);
+            index += 1;
+        }
+        if !placeholder {
+            match docx_list_label(&info.format, value) {
+                Some(label) => {
+                    out = label;
+                    out.push('.');
+                }
+                None => {
+                    self.non_decimal_lists += 1;
+                    out = format!("{value}.");
+                }
+            }
+        }
+        if out.is_empty() {
+            return "-".to_string();
+        }
+        out
     }
 
     fn table(
@@ -1280,9 +1369,54 @@ fn inherited_numbering(
     None
 }
 
+#[derive(Clone)]
+struct ListLevel {
+    ordered: bool,
+    format: String,
+    start: usize,
+    level_text: String,
+}
+
+impl Default for ListLevel {
+    fn default() -> Self {
+        Self {
+            ordered: false,
+            format: String::new(),
+            start: 1,
+            level_text: String::new(),
+        }
+    }
+}
+
+fn read_level(level: &Element) -> ListLevel {
+    let format = level
+        .child("numFmt")
+        .and_then(|value| value.attr("val"))
+        .unwrap_or("bullet")
+        .to_string();
+    let ordered = !matches!(format.as_str(), "bullet" | "none");
+    let start = level
+        .child("start")
+        .and_then(|value| value.attr("val"))
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(1);
+    let level_text = level
+        .child("lvlText")
+        .and_then(|value| value.attr("val"))
+        .unwrap_or("")
+        .to_string();
+    ListLevel {
+        ordered,
+        format,
+        start,
+        level_text,
+    }
+}
+
 fn read_numbering(
     zip: &mut ZipArchive<Cursor<&[u8]>>,
-) -> Result<HashMap<String, Vec<bool>>, ConvertError> {
+) -> Result<HashMap<String, Vec<ListLevel>>, ConvertError> {
     let Some(xml) = ooxml::part_text(zip, "word/numbering.xml")
         .map_err(|error| invalid(&error))?
     else {
@@ -1294,25 +1428,21 @@ fn read_numbering(
         return Ok(HashMap::new());
     };
 
-    let mut abstract_levels: HashMap<String, Vec<bool>> = HashMap::new();
+    let mut abstract_levels: HashMap<String, Vec<ListLevel>> = HashMap::new();
     for abstract_num in container.children_named("abstractNum") {
         let Some(id) = abstract_num.attr("abstractNumId") else {
             continue;
         };
-        let mut levels: Vec<bool> = Vec::new();
+        let mut levels: Vec<ListLevel> = Vec::new();
         for level in abstract_num.children_named("lvl") {
             let index = level
                 .attr("ilvl")
                 .and_then(|value| value.parse::<usize>().ok())
                 .unwrap_or(levels.len());
             if levels.len() <= index {
-                levels.resize(index + 1, false);
+                levels.resize(index + 1, ListLevel::default());
             }
-            let format = level
-                .child("numFmt")
-                .and_then(|value| value.attr("val"))
-                .unwrap_or("bullet");
-            levels[index] = !matches!(format, "bullet" | "none");
+            levels[index] = read_level(&level);
         }
         abstract_levels.insert(id.to_string(), levels);
     }
@@ -1322,15 +1452,56 @@ fn read_numbering(
         let Some(id) = num.attr("numId") else {
             continue;
         };
-        if let Some(abstract_id) = num
+        let Some(abstract_id) = num
             .child("abstractNumId")
             .and_then(|value| value.attr("val"))
-            && let Some(levels) = abstract_levels.get(abstract_id)
-        {
-            numbering.insert(id.to_string(), levels.clone());
+        else {
+            continue;
+        };
+        let Some(base) = abstract_levels.get(abstract_id) else {
+            continue;
+        };
+        let mut levels = base.clone();
+        for lvl_override in num.children_named("lvlOverride") {
+            let Some(index) = lvl_override
+                .attr("ilvl")
+                .and_then(|value| value.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            if levels.len() <= index {
+                levels.resize(index + 1, ListLevel::default());
+            }
+            if let Some(start) = lvl_override
+                .child("startOverride")
+                .and_then(|value| value.attr("val"))
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|value| *value > 0)
+            {
+                levels[index].start = start;
+            }
+            if let Some(level) = lvl_override.child("lvl") {
+                levels[index] = read_level(&level);
+            }
         }
+        numbering.insert(id.to_string(), levels);
     }
     Ok(numbering)
+}
+
+/// Format an ordered list label for a Word `numFmt` value. Return `None` when
+/// the format is not supported.
+fn docx_list_label(format: &str, number: usize) -> Option<String> {
+    let number = number.max(1) as u32;
+    let label = match format {
+        "decimal" => number.to_string(),
+        "lowerLetter" => alpha_label(number).to_ascii_lowercase(),
+        "upperLetter" => alpha_label(number),
+        "lowerRoman" => roman_numeral(number).to_ascii_lowercase(),
+        "upperRoman" => roman_numeral(number),
+        _ => return None,
+    };
+    Some(label)
 }
 
 fn invalid(message: &str) -> ConvertError {
@@ -1353,6 +1524,8 @@ mod tests {
             styles,
             style_numbering: HashMap::new(),
             numbering: HashMap::new(),
+            list_counters: HashMap::new(),
+            non_decimal_lists: 0,
             rels: HashMap::new(),
             footnotes: HashMap::new(),
             endnotes: HashMap::new(),

@@ -25,6 +25,11 @@ setiap paket.
 
 ## Batas DOCX
 
+- Daftar berurutan mempertahankan format desimal, huruf kecil, huruf besar,
+  Romawi kecil, dan Romawi besar, termasuk nilai mulai dari `w:start` dan
+  `w:startOverride`, serta prefix dan suffix dari `w:lvlText` (contoh
+  `Bab %1)` dan multilevel `%1.%2.`). Format nomor lain ditulis dengan angka
+  desimal dan diberi peringatan `LIST_FORMAT_SIMPLIFIED`.
 - Sel tabel gabungan ditulis sebagai sel terpisah. Kolom berikutnya tetap pada
   posisinya, dan sel gabungan menjadi sel kosong. Peringatan:
   `MERGED_CELLS_FLATTENED`.
@@ -460,3 +465,8 @@ setiap paket.
   `style:num-prefix`/`style:num-suffix` serta `loext:num-list-format`,
   termasuk dari file ODT nyata LibreOffice. Sebelumnya hanya label nomor dengan
   titik yang ditulis.
+- Daftar berurutan DOCX sekarang mempertahankan format huruf dan Romawi, nilai
+  mulai, serta prefix dan suffix dari `w:lvlText`, termasuk daftar bertingkat,
+  dari file DOCX nyata LibreOffice. Format yang belum didukung ditulis dengan
+  angka desimal dan diberi peringatan `LIST_FORMAT_SIMPLIFIED`. Sebelumnya
+  semua butir daftar berurutan ditulis dengan label `1.`.
