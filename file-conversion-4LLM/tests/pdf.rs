@@ -158,6 +158,30 @@ fn build_pdf_with_table() -> Vec<u8> {
     ])
 }
 
+fn build_pdf_with_links() -> Vec<u8> {
+    let page_one_content = b"BT /F1 14 Tf 72 720 Td (Kunjungi situs) Tj ET\nBT /F1 14 Tf 72 690 Td (Lompat ke halaman dua) Tj ET";
+    let page_two_content = b"BT /F1 14 Tf 72 720 Td (Halaman kedua) Tj ET";
+    let stream = |content: &[u8]| {
+        let mut object = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+        object.extend_from_slice(content);
+        object.extend_from_slice(b"\nendstream");
+        object
+    };
+    assemble_pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R 9 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R /Annots [6 0 R 7 0 R 8 0 R] >>".to_vec(),
+        stream(page_one_content),
+        b"<< /Type /Annot /Subtype /Link /Rect [72 712 220 740] /Border [0 0 0] /A << /S /URI /URI (https://example.com/laporan) >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [72 682 250 710] /Border [0 0 0] /Dest [9 0 R /Fit] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /Border [0 0 0] /A << /S /Launch /F (berkas.txt) >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 10 0 R >>".to_vec(),
+        stream(page_two_content),
+    ])
+}
+
 fn build_pdf_with_column_text(columns: &[(&[&str], f32)]) -> Vec<u8> {
     let mut stream = String::from("BT /F1 10 Tf\n");
     for (lines, x) in columns {
@@ -504,6 +528,40 @@ fn pdf_multi_column_text_is_not_turned_into_a_table() {
         let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
         assert!(!readme.contains("Tables reconstructed:"), "{tag}: {readme}");
     }
+}
+
+#[test]
+fn pdf_links_are_extracted_to_markdown() {
+    let root = TempRoot::new("links");
+    let output = root.output();
+    let source = root.file("tautan.pdf", &build_pdf_with_links());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pdf-links",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(
+        content.contains("## Links\n\n- Page 1: [Kunjungi situs](https://example.com/laporan)\n- Page 1: [Lompat ke halaman dua](#page-2)\n"),
+        "{content}"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "LINKS_NOT_EXTRACTED"
+                && warning.message.contains("1 link(s)")),
+        "{:?}",
+        manifest.warnings
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Links extracted: 2."), "{readme}");
+    assert!(readme.contains("Links not extracted: 1."), "{readme}");
 }
 
 #[test]

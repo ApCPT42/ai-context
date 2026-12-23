@@ -91,6 +91,13 @@ setiap paket.
   gabungan, dan tata letak kolom bertingkat tidak dipertahankan. Teks halaman
   lain tetap ditulis. Peringatan: `LAYOUT_NOT_RECONSTRUCTED`.
 - Halaman tanpa lapisan teks (scan) butuh paket OCR Windows yang terpasang.
+- Tautan dari anotasi link diekstrak ke bagian `## Links` di akhir Markdown.
+  Tautan URL ditulis `- Page N: [teks](url)`; URL tanpa teks menjadi
+  `- Page N: <url>`. Tautan ke halaman lain dalam dokumen yang sama ditulis
+  `- Page N: [teks](#page-M)`. Teks tautan diambil dari teks di dalam kotak
+  link. Tautan tidak ditandai langsung di dalam teks halaman. Tautan yang
+  memakai aksi lain atau tidak dapat dibaca memberi peringatan
+  `LINKS_NOT_EXTRACTED`.
 
 ## Batas HTML
 
@@ -470,3 +477,6 @@ setiap paket.
   dari file DOCX nyata LibreOffice. Format yang belum didukung ditulis dengan
   angka desimal dan diberi peringatan `LIST_FORMAT_SIMPLIFIED`. Sebelumnya
   semua butir daftar berurutan ditulis dengan label `1.`.
+- Tautan PDF sekarang diekstrak ke bagian `## Links` dengan teks tautan, URL,
+  atau tujuan halaman lain di dokumen yang sama. Sebelumnya tautan dibuang
+  tanpa peringatan.

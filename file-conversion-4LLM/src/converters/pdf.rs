@@ -74,6 +74,8 @@ pub(crate) fn convert(
     let mut images_failed = 0usize;
     let mut image_files: Vec<OutputFile> = Vec::new();
     let mut image_entries: Vec<Value> = Vec::new();
+    let mut link_entries: Vec<Value> = Vec::new();
+    let mut links_failed = 0usize;
     let mut ocr_pages: Vec<usize> = Vec::new();
     let mut ocr_empty: Vec<usize> = Vec::new();
     let mut ocr_failed: Vec<String> = Vec::new();
@@ -108,6 +110,7 @@ pub(crate) fn convert(
             }
         }
         let _ = images_on_page;
+        extract_page_links(&page, number, &mut link_entries, &mut links_failed);
         match page.text() {
             Ok(text) => {
                 let value = normalize_text(&text.all());
@@ -176,6 +179,14 @@ pub(crate) fn convert(
             "IMAGES_NOT_EXTRACTED",
             &format!(
                 "{images_failed} of {images} image object(s) could not be extracted or exceeded the size or count limit."
+            ),
+        ));
+    }
+    if links_failed > 0 {
+        warnings.push(warning(
+            "LINKS_NOT_EXTRACTED",
+            &format!(
+                "{links_failed} link(s) could not be read or use an unsupported action; their link targets are not in the package."
             ),
         ));
     }
@@ -256,6 +267,36 @@ pub(crate) fn convert(
             content.push_str(&format!("- Page {page}: ![image]({path})\n"));
         }
     }
+    if !link_entries.is_empty() {
+        if !content.is_empty() {
+            content.push_str("\n");
+        }
+        content.push_str("## Links\n\n");
+        for entry in &link_entries {
+            let page = entry["page"].as_u64().unwrap_or(0);
+            let text = entry["text"].as_str().unwrap_or_default();
+            if let Some(url) = entry["url"].as_str() {
+                let target = link_target(url);
+                if text.is_empty() || text == url {
+                    content.push_str(&format!("- Page {page}: <{target}>\n"));
+                } else {
+                    content.push_str(&format!(
+                        "- Page {page}: [{}]({target})\n",
+                        link_label(text)
+                    ));
+                }
+            } else if let Some(target) = entry["target_page"].as_u64() {
+                let label = if text.is_empty() {
+                    format!("Page {target}")
+                } else {
+                    link_label(text)
+                };
+                content.push_str(&format!(
+                    "- Page {page}: [{label}](#page-{target})\n"
+                ));
+            }
+        }
+    }
 
     let mut summary = vec![format!(
         "PDF: {page_count} pages, {with_text} with a text layer, {} with OCR text, {} without text.",
@@ -280,6 +321,12 @@ pub(crate) fn convert(
     }
     if images_failed > 0 {
         summary.push(format!("Images not extracted: {images_failed}."));
+    }
+    if !link_entries.is_empty() {
+        summary.push(format!("Links extracted: {}.", link_entries.len()));
+    }
+    if links_failed > 0 {
+        summary.push(format!("Links not extracted: {links_failed}."));
     }
     if tables > 0 {
         summary.push(format!("Tables reconstructed: {tables}."));
@@ -684,6 +731,85 @@ fn find_table_blocks(lines: &[LayoutLine]) -> Vec<(usize, usize)> {
         }
     }
     blocks
+}
+
+/// Read the link annotations on one page. URL links and links to another page
+/// in the same document are kept for the `## Links` section.
+fn extract_page_links(
+    page: &PdfPage<'_>,
+    page_number: usize,
+    entries: &mut Vec<Value>,
+    failed: &mut usize,
+) {
+    let links = page.links();
+    if links.is_empty() {
+        return;
+    }
+    let text = page.text().ok();
+    for link in links.iter() {
+        let label = match (link.rect().ok(), text.as_ref()) {
+            (Some(rect), Some(text)) => clean_line(&normalize_text(&text.inside_rect(rect))),
+            _ => String::new(),
+        };
+        let mut url: Option<String> = None;
+        let mut target_page: Option<usize> = None;
+        let mut failed_link = false;
+        if let Some(action) = link.action() {
+            if let Some(uri_action) = action.as_uri_action() {
+                match uri_action.uri() {
+                    Ok(value) if !value.trim().is_empty() => {
+                        url = Some(value.trim().to_string());
+                    }
+                    Ok(_) => failed_link = true,
+                    Err(_) => failed_link = true,
+                }
+            } else if let Some(local) = action.as_local_destination_action() {
+                match local.destination() {
+                    Ok(destination) => match destination.page_index() {
+                        Ok(index) => target_page = usize::try_from(index + 1).ok(),
+                        Err(_) => failed_link = true,
+                    },
+                    Err(_) => failed_link = true,
+                }
+            }
+        }
+        if url.is_none()
+            && target_page.is_none()
+            && !failed_link
+            && let Some(destination) = link.destination()
+        {
+            match destination.page_index() {
+                Ok(index) => target_page = usize::try_from(index + 1).ok(),
+                Err(_) => failed_link = true,
+            }
+        }
+        if let Some(url) = url {
+            entries.push(json!({
+                "page": page_number,
+                "text": label,
+                "url": url,
+            }));
+        } else if let Some(target) = target_page {
+            entries.push(json!({
+                "page": page_number,
+                "text": label,
+                "target_page": target,
+            }));
+        } else {
+            *failed += 1;
+        }
+    }
+}
+
+/// Keep a Markdown link target on one line and stop a stray `)` from ending it.
+fn link_target(url: &str) -> String {
+    url.replace(' ', "%20")
+        .replace('(', "%28")
+        .replace(')', "%29")
+}
+
+fn link_label(text: &str) -> String {
+    text.replace('[', "\\[").replace(']', "\\]")
 }
 
 /// Extract one embedded image. A JPEG stored as-is is copied directly; other
