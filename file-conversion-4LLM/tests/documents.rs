@@ -734,6 +734,94 @@ fn pptx_with_emphasis() -> Vec<u8> {
     ])
 }
 
+fn pptx_with_links() -> Vec<u8> {
+    let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId3"/></p:sldIdLst>
+</p:presentation>"#;
+    let presentation_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide2.xml"/>
+</Relationships>"#;
+    let slide1 = r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:cSld><p:spTree>
+  <p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr><p:txBody>
+    <a:p><a:r><a:rPr><a:hlinkClick r:id="rId1"/></a:rPr><a:t>Situs</a:t></a:r><a:r><a:t xml:space="preserve"> biasa</a:t></a:r></a:p>
+    <a:p><a:r><a:rPr><a:hlinkClick r:id="rId2" action="ppaction://hlinksldjump"/></a:rPr><a:t>Lanjut</a:t></a:r></a:p>
+    <a:p><a:r><a:rPr b="1"><a:hlinkClick r:id="rId1"/></a:rPr><a:t>Tebal</a:t></a:r></a:p>
+    <a:p><a:r><a:rPr><a:hlinkClick r:id="rId4"/></a:rPr><a:t>Email</a:t></a:r></a:p>
+    <a:p><a:r><a:rPr><a:hlinkClick r:id="rId5"/></a:rPr><a:t>Tautan rusak</a:t></a:r></a:p>
+  </p:txBody></p:sp>
+  <p:graphicFrame><p:nvGraphicFramePr/><p:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl>
+    <a:tr><a:tc><a:txBody><a:p><a:r><a:t>Kolom</a:t></a:r></a:p></a:txBody></a:tc></a:tr>
+    <a:tr><a:tc><a:txBody><a:p><a:r><a:rPr><a:hlinkClick r:id="rId6"/></a:rPr><a:t>Sel</a:t></a:r></a:p></a:txBody></a:tc></a:tr>
+  </a:tbl></a:graphicData></a:graphic></p:graphicFrame>
+</p:spTree></p:cSld>
+</p:sld>"#;
+    let slide1_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/a (b)" TargetMode="External"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slide2.xml"/>
+<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="mailto:halo@example.com" TargetMode="External"/>
+<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="not-a-url" TargetMode="External"/>
+<Relationship Id="rId6" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://contoh.id/sel" TargetMode="External"/>
+</Relationships>"#;
+    let slide2 = r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+<p:cSld><p:spTree>
+  <p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr><p:txBody><a:p><a:r><a:t>Halaman dua</a:t></a:r></a:p></p:txBody></p:sp>
+</p:spTree></p:cSld>
+</p:sld>"#;
+    package_bytes(&[
+        ("ppt/presentation.xml", presentation.as_bytes()),
+        ("ppt/_rels/presentation.xml.rels", presentation_rels.as_bytes()),
+        ("ppt/slides/slide1.xml", slide1.as_bytes()),
+        ("ppt/slides/_rels/slide1.xml.rels", slide1_rels.as_bytes()),
+        ("ppt/slides/slide2.xml", slide2.as_bytes()),
+    ])
+}
+
+#[test]
+fn pptx_hyperlinks_are_extracted() {
+    let root = TempRoot::new("pptx-links");
+    let output = root.output();
+    let source = root.file("tautan.pptx", &pptx_with_links());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pptx-links",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(
+        content.contains("[Situs](https://example.com/a%20%28b%29) biasa"),
+        "{content}"
+    );
+    assert!(content.contains("[Lanjut](#slide-2)"), "{content}");
+    assert!(
+        content.contains("[**Tebal**](https://example.com/a%20%28b%29)"),
+        "{content}"
+    );
+    assert!(content.contains("[Email](mailto:halo@example.com)"), "{content}");
+    assert!(content.contains("Tautan rusak"), "{content}");
+    assert!(!content.contains("not-a-url"), "{content}");
+    assert!(content.contains("[Sel](https://contoh.id/sel)"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "LINKS_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(
+        readme.contains("Hyperlinks extracted: 5."),
+        "{readme}"
+    );
+}
+
 #[test]
 fn pptx_extracts_inline_emphasis() {
     let root = TempRoot::new("pptx-emphasis");

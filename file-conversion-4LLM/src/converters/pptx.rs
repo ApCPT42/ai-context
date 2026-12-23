@@ -63,6 +63,11 @@ pub(crate) fn convert_at_depth(
         return Err(invalid("the presentation has no slides"));
     }
 
+    let slide_numbers: HashMap<String, usize> = slide_parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| (part.clone(), index + 1))
+        .collect();
     let mut renderer = Renderer {
         media: MediaStore::default(),
         slides: Vec::new(),
@@ -76,6 +81,9 @@ pub(crate) fn convert_at_depth(
         depth,
         merged_cells: false,
         missing_images: 0,
+        slide_numbers,
+        links_extracted: 0,
+        links_failed: 0,
     };
 
     for part in &slide_parts {
@@ -207,6 +215,15 @@ pub(crate) fn convert_at_depth(
             &format!(
                 "{} image reference(s) could not be resolved inside the presentation.",
                 renderer.missing_images
+            ),
+        ));
+    }
+    if renderer.links_failed > 0 {
+        warnings.push(warning(
+            "LINKS_NOT_EXTRACTED",
+            &format!(
+                "{} hyperlink(s) could not be resolved; their text is kept.",
+                renderer.links_failed
             ),
         ));
     }
@@ -372,6 +389,12 @@ pub(crate) fn convert_at_depth(
             renderer.smartart_count
         ));
     }
+    if renderer.links_extracted > 0 {
+        summary.push(format!(
+            "Hyperlinks extracted: {}.",
+            renderer.links_extracted
+        ));
+    }
     if let Some(line) = embedded_summary {
         summary.push(line);
     }
@@ -417,6 +440,9 @@ struct Renderer {
     depth: usize,
     merged_cells: bool,
     missing_images: usize,
+    slide_numbers: HashMap<String, usize>,
+    links_extracted: usize,
+    links_failed: usize,
 }
 
 impl Renderer {
@@ -472,7 +498,17 @@ impl Renderer {
         };
 
         for paragraph in body.children_named("p") {
-            let text = paragraph_text(zip, part, rels, paragraph, &mut self.media, &mut self.missing_images)?;
+            let text = paragraph_text(
+                zip,
+                part,
+                rels,
+                paragraph,
+                &mut self.media,
+                &mut self.missing_images,
+                &self.slide_numbers,
+                &mut self.links_extracted,
+                &mut self.links_failed,
+            )?;
             let text = text.trim();
             if text.is_empty() {
                 continue;
@@ -632,17 +668,28 @@ impl Renderer {
                     {
                         self.merged_cells = true;
                     }
-                    let text = cell
-                        .child("txBody")
-                        .map(|body| {
-                            body.children_named("p")
-                                .map(|paragraph| paragraph.text())
-                                .map(|value| value.trim().to_string())
-                                .filter(|value| !value.is_empty())
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        })
-                        .unwrap_or_default();
+                    let mut text = String::new();
+                    if let Some(body) = cell.child("txBody") {
+                        let mut paragraphs = Vec::new();
+                        for paragraph in body.children_named("p") {
+                            let value = paragraph_text(
+                                zip,
+                                part,
+                                rels,
+                                paragraph,
+                                &mut self.media,
+                                &mut self.missing_images,
+                                &self.slide_numbers,
+                                &mut self.links_extracted,
+                                &mut self.links_failed,
+                            )?;
+                            let value = value.trim();
+                            if !value.is_empty() {
+                                paragraphs.push(value.to_string());
+                            }
+                        }
+                        text = paragraphs.join(" ");
+                    }
                     cells.push(text);
                 }
                 if !cells.is_empty() {
@@ -757,12 +804,27 @@ fn paragraph_text(
     paragraph: &Element,
     media: &mut MediaStore,
     missing_images: &mut usize,
+    slide_numbers: &HashMap<String, usize>,
+    links_extracted: &mut usize,
+    links_failed: &mut usize,
 ) -> Result<String, ConvertError> {
     let mut out = String::new();
-    walk_paragraph(zip, part, rels, paragraph, &mut out, media, missing_images)?;
+    walk_paragraph(
+        zip,
+        part,
+        rels,
+        paragraph,
+        &mut out,
+        media,
+        missing_images,
+        slide_numbers,
+        links_extracted,
+        links_failed,
+    )?;
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk_paragraph(
     zip: &mut ZipArchive<Cursor<&[u8]>>,
     part: &str,
@@ -771,6 +833,9 @@ fn walk_paragraph(
     out: &mut String,
     media: &mut MediaStore,
     missing_images: &mut usize,
+    slide_numbers: &HashMap<String, usize>,
+    links_extracted: &mut usize,
+    links_failed: &mut usize,
 ) -> Result<(), ConvertError> {
     for node in &element.children {
         match node {
@@ -795,9 +860,35 @@ fn walk_paragraph(
                                 && value != "0"
                                 && !value.eq_ignore_ascii_case("false")
                         });
+                    let link = match properties.and_then(|value| value.child("hlinkClick")) {
+                        Some(click) => link_target(
+                            click,
+                            part,
+                            rels,
+                            slide_numbers,
+                            links_failed,
+                        ),
+                        None => None,
+                    };
                     let mut inner = String::new();
-                    walk_paragraph(zip, part, rels, child, &mut inner, media, missing_images)?;
-                    out.push_str(&wrap_run(&inner, bold, italic, strike));
+                    walk_paragraph(
+                        zip,
+                        part,
+                        rels,
+                        child,
+                        &mut inner,
+                        media,
+                        missing_images,
+                        slide_numbers,
+                        links_extracted,
+                        links_failed,
+                    )?;
+                    let mut text = wrap_run(&inner, bold, italic, strike);
+                    if let Some(target) = link {
+                        *links_extracted += 1;
+                        text = wrap_link(text, &target);
+                    }
+                    out.push_str(&text);
                 }
                 "pic" => {
                     let mut embed = None;
@@ -826,11 +917,80 @@ fn walk_paragraph(
                         }
                     }
                 }
-                _ => walk_paragraph(zip, part, rels, child, out, media, missing_images)?,
+                _ => walk_paragraph(
+                    zip,
+                    part,
+                    rels,
+                    child,
+                    out,
+                    media,
+                    missing_images,
+                    slide_numbers,
+                    links_extracted,
+                    links_failed,
+                )?,
             },
         }
     }
     Ok(())
+}
+
+/// Resolve one `a:hlinkClick` to a Markdown link target.
+fn link_target(
+    click: &Element,
+    part: &str,
+    rels: &HashMap<String, ooxml::Relationship>,
+    slide_numbers: &HashMap<String, usize>,
+    links_failed: &mut usize,
+) -> Option<String> {
+    // Action-only links such as "next slide" have no readable target.
+    let Some(id) = click.attr("r:id").or_else(|| click.attr("id")) else {
+        return None;
+    };
+    let Some(rel) = rels.get(id) else {
+        *links_failed += 1;
+        return None;
+    };
+    if rel.kind.ends_with("/slide") {
+        if let Some(number) = ooxml::resolve_target(part, &rel.target)
+            .and_then(|target| slide_numbers.get(&target).copied())
+        {
+            return Some(format!("#slide-{number}"));
+        }
+        *links_failed += 1;
+        return None;
+    }
+    let target = rel.target.trim();
+    if target.starts_with("http://")
+        || target.starts_with("https://")
+        || target.starts_with("mailto:")
+    {
+        Some(target.to_string())
+    } else {
+        *links_failed += 1;
+        None
+    }
+}
+
+/// Keep the run text as the link label and keep outer spaces outside it.
+fn wrap_link(inner: String, target: &str) -> String {
+    let trimmed = inner.trim();
+    if trimmed.is_empty() {
+        return inner;
+    }
+    let leading = inner.len() - inner.trim_start().len();
+    let trailing = inner.len() - inner.trim_end().len();
+    let escaped = target
+        .replace(' ', "%20")
+        .replace('(', "%28")
+        .replace(')', "%29");
+    format!(
+        "{}[{}]({}){}",
+        &inner[..leading],
+        trimmed,
+        escaped,
+        &inner[inner.len() - trailing..]
+    )
 }
 
 fn is_on(value: &str) -> bool {

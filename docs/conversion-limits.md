@@ -210,6 +210,11 @@ setiap paket.
 - Teks, bullet, tabel, gambar, dan catatan pembicara diekstrak. Teks tebal,
   miring, dan coret ditulis dengan penanda Markdown `**tebal**`, `*miring*`,
   dan `~~coret~~`.
+- Hyperlink pada teks slide dan sel tabel ditulis `[teks](url)` untuk URL
+  `http`, `https`, dan `mailto`. Hyperlink ke slide lain dalam presentasi yang
+  sama ditulis `[teks](#slide-N)`. Teks hyperlink yang tujuannya tidak dapat
+  dibaca tetap ditulis tanpa tautan dan memberi peringatan
+  `LINKS_NOT_EXTRACTED`. Tombol aksi tanpa tujuan hyperlink tidak dihitung.
 - Satu file Markdown ditulis per slide di `slides/`.
 
 ## Batas RTF
@@ -480,3 +485,6 @@ setiap paket.
 - Tautan PDF sekarang diekstrak ke bagian `## Links` dengan teks tautan, URL,
   atau tujuan halaman lain di dokumen yang sama. Sebelumnya tautan dibuang
   tanpa peringatan.
+- Hyperlink PPTX sekarang diekstrak ke `[teks](url)` untuk URL eksternal dan
+  `[teks](#slide-N)` untuk slide lain, termasuk di sel tabel. Sebelumnya
+  tautan dibuang dan hanya teksnya yang tersisa.
