@@ -922,6 +922,92 @@ fn odt_ordered_list_alpha_and_roman_formats_are_kept() {
 }
 
 #[test]
+fn odt_ordered_list_prefix_and_suffix_are_kept() {
+    let root = TempRoot::new("odt-list-prefix");
+    let output = root.output();
+    let content = r#"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content
+  xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+  xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+  xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0">
+<office:automatic-styles>
+  <text:list-style style:name="L1">
+    <text:list-level-style-number text:level="1" style:num-format="1" style:num-prefix="Bab " style:num-suffix=")"/>
+  </text:list-style>
+  <text:list-style style:name="L2">
+    <text:list-level-style-number text:level="1" style:num-format="a" style:num-prefix="(" style:num-suffix=")"/>
+  </text:list-style>
+  <text:list-style style:name="L3">
+    <text:list-level-style-number text:level="1" style:num-format="1" style:num-suffix=""/>
+  </text:list-style>
+</office:automatic-styles>
+<office:body><office:text>
+  <text:list text:style-name="L1">
+    <text:list-item><text:p>Satu</text:p></text:list-item>
+    <text:list-item><text:p>Dua</text:p></text:list-item>
+  </text:list>
+  <text:list text:style-name="L2">
+    <text:list-item><text:p>Satu</text:p></text:list-item>
+    <text:list-item><text:p>Dua</text:p></text:list-item>
+  </text:list>
+  <text:list text:style-name="L3">
+    <text:list-item><text:p>Satu</text:p></text:list-item>
+    <text:list-item><text:p>Dua</text:p></text:list-item>
+  </text:list>
+</office:text></office:body>
+</office:document-content>"#;
+    let bytes = package_bytes(&[
+        (
+            "mimetype",
+            b"application/vnd.oasis.opendocument.text",
+        ),
+        ("content.xml", content.as_bytes()),
+    ]);
+    let source = root.file("prefix.odt", &bytes);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-odt-list-prefix",
+    ))
+    .unwrap();
+
+    let markdown = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        markdown,
+        "Bab 1) Satu\n\nBab 2) Dua\n\n(a) Satu\n\n(b) Dua\n\n1 Satu\n\n2 Dua\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+}
+
+#[test]
+fn real_odt_list_prefix_and_suffix_are_kept() {
+    let root = TempRoot::new("real-odt-list-prefix");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("odt_list_prefix.odt");
+    let source = root.file("prefix.odt", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-odt-list-prefix",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        content,
+        "Bab 1) satu\n\nBab 2) dua\n\n(a) satu\n\n(b) dua\n\n1 satu\n\n2 dua\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+}
+
+#[test]
 fn odt_unsupported_list_format_falls_back_with_warning() {
     let root = TempRoot::new("odt-list-format-fallback");
     let output = root.output();

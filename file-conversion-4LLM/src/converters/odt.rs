@@ -352,6 +352,8 @@ struct ListStyleInfo {
 struct ListLevel {
     start: usize,
     num_format: String,
+    prefix: String,
+    suffix: String,
 }
 
 /// Collect list styles by name, including the start value and number format
@@ -379,9 +381,26 @@ fn collect_list_styles(document: &Element, styles: &mut HashMap<String, ListStyl
                     .unwrap_or(1)
                     .max(1);
                 let num_format = level.attr("num-format").unwrap_or("1").to_string();
+                // LibreOffice also writes `loext:num-list-format` (for example
+                // `Bab %1%)`). Use it when prefix or suffix is missing, which
+                // is how LibreOffice stores a custom label with an empty suffix.
+                let loext = level
+                    .attr("num-list-format")
+                    .and_then(split_list_format);
+                let prefix = level
+                    .attr("num-prefix")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| loext.map(|(prefix, _)| prefix.to_string()).unwrap_or_default());
+                let suffix = level
+                    .attr("num-suffix")
+                    .map(str::to_string)
+                    .or_else(|| loext.map(|(_, suffix)| suffix.to_string()))
+                    .unwrap_or_else(|| ".".to_string());
                 entry.levels.entry(number).or_insert(ListLevel {
                     start,
                     num_format,
+                    prefix,
+                    suffix,
                 });
             }
         }
@@ -635,6 +654,8 @@ impl Renderer {
                 .map(|style| style.ordered && style.levels.is_empty())
                 .unwrap_or(false);
         let number_format = level.map(|level| level.num_format.as_str()).unwrap_or("1");
+        let prefix = level.map(|level| level.prefix.as_str()).unwrap_or("");
+        let suffix = level.map(|level| level.suffix.as_str()).unwrap_or(".");
         if ordered && odt_list_marker(number_format, 1).is_none() {
             self.non_decimal_lists += 1;
         }
@@ -665,8 +686,9 @@ impl Renderer {
                         let text = text.trim();
                         if !text.is_empty() {
                             if ordered {
-                                let marker = odt_list_marker(number_format, counter)
-                                    .unwrap_or_else(|| format!("{counter}."));
+                                let label = odt_list_marker(number_format, counter)
+                                    .unwrap_or_else(|| counter.to_string());
+                                let marker = format!("{prefix}{label}{suffix}");
                                 self.blocks.push(format!("{indent}{marker} {text}"));
                                 wrote_item = true;
                             } else {
@@ -1314,6 +1336,19 @@ fn repeat(element: &Element, name: &str) -> usize {
         .clamp(1, MAX_REPEAT)
 }
 
+/// Split a LibreOffice `loext:num-list-format` value such as `Bab %1%)` into
+/// the text before and after the level placeholder.
+fn split_list_format(format: &str) -> Option<(&str, &str)> {
+    let start = format.find('%')?;
+    let rest = &format[start + 1..];
+    let end = rest.find('%')?;
+    let placeholder = &rest[..end];
+    if placeholder.is_empty() || !placeholder.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    Some((&format[..start], &rest[end + 1..]))
+}
+
 /// Format an ordered list marker for an ODF `style:num-format` value. Return
 /// `None` when the format is not supported.
 fn odt_list_marker(format: &str, number: usize) -> Option<String> {
@@ -1326,7 +1361,7 @@ fn odt_list_marker(format: &str, number: usize) -> Option<String> {
         "I" => roman_numeral(number),
         _ => return None,
     };
-    Some(format!("{label}."))
+    Some(label)
 }
 
 /// Keep a link target on one line and stop a stray `)` from ending it early.

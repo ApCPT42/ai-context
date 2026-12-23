@@ -242,8 +242,11 @@ setiap paket.
   `## Endnotes` dengan penanda `[^n]` dan `[^en]`.
 - Daftar berurutan memakai format desimal (`1`), huruf kecil (`a`), huruf besar
   (`A`), Romawi kecil (`i`), dan Romawi besar (`I`), termasuk nilai mulai dari
-  `text:start-value`. Format nomor lain ditulis dengan angka desimal dan diberi
-  peringatan `LIST_FORMAT_SIMPLIFIED`.
+  `text:start-value` serta prefix dan suffix dari `style:num-prefix` dan
+  `style:num-suffix` (contoh `Bab 1)`). Tanpa `style:num-suffix`, suffix bawaan
+  adalah titik. `loext:num-list-format` dari LibreOffice juga dibaca untuk
+  prefix/suffix yang tidak ditulis sebagai atribut. Format nomor lain ditulis
+  dengan angka desimal dan diberi peringatan `LIST_FORMAT_SIMPLIFIED`.
 - Komentar/annotasi ODT diekstrak ke bagian `## Comments` dengan penanda
   `[^c1]`, `[^c2]`, dan seterusnya pada teks, serta baris `[^c1]: Nama: isi`
   di bagian akhir. Isi beberapa paragraf dan daftar dalam anotasi digabung
@@ -453,3 +456,7 @@ setiap paket.
 - Tabel bersarang ODT sekarang ditulis sebagai teks di dalam sel induk dengan
   peringatan `NESTED_TABLE_FLATTENED`, termasuk dari file ODT nyata
   LibreOffice. Sebelumnya isi tabel bersarang hilang tanpa peringatan.
+- Daftar bernomor ODT sekarang mempertahankan prefix dan suffix label dari
+  `style:num-prefix`/`style:num-suffix` serta `loext:num-list-format`,
+  termasuk dari file ODT nyata LibreOffice. Sebelumnya hanya label nomor dengan
+  titik yang ditulis.
