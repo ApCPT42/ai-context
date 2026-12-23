@@ -753,35 +753,27 @@ fn extract_page_links(
         };
         let mut url: Option<String> = None;
         let mut target_page: Option<usize> = None;
-        let mut failed_link = false;
         if let Some(action) = link.action() {
             if let Some(uri_action) = action.as_uri_action() {
-                match uri_action.uri() {
-                    Ok(value) if !value.trim().is_empty() => {
-                        url = Some(value.trim().to_string());
+                if let Ok(value) = uri_action.uri() {
+                    let value = value.trim();
+                    if !value.is_empty() {
+                        url = Some(value.to_string());
                     }
-                    Ok(_) => failed_link = true,
-                    Err(_) => failed_link = true,
                 }
-            } else if let Some(local) = action.as_local_destination_action() {
-                match local.destination() {
-                    Ok(destination) => match destination.page_index() {
-                        Ok(index) => target_page = usize::try_from(index + 1).ok(),
-                        Err(_) => failed_link = true,
-                    },
-                    Err(_) => failed_link = true,
-                }
+            } else if let Some(local) = action.as_local_destination_action()
+                && let Ok(destination) = local.destination()
+                && let Ok(index) = destination.page_index()
+            {
+                target_page = usize::try_from(index + 1).ok();
             }
         }
         if url.is_none()
             && target_page.is_none()
-            && !failed_link
             && let Some(destination) = link.destination()
+            && let Ok(index) = destination.page_index()
         {
-            match destination.page_index() {
-                Ok(index) => target_page = usize::try_from(index + 1).ok(),
-                Err(_) => failed_link = true,
-            }
+            target_page = usize::try_from(index + 1).ok();
         }
         if let Some(url) = url {
             entries.push(json!({
