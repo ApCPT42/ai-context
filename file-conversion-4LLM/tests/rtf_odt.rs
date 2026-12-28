@@ -468,6 +468,95 @@ fn real_rtf_inline_formatting_is_extracted() {
 }
 
 #[test]
+fn rtf_hyperlinks_are_extracted() {
+    let root = TempRoot::new("rtf-links");
+    let output = root.output();
+    let rtf = br#"{\rtf1\ansi Lihat {\field{\*\fldinst HYPERLINK "https://example.com/a b (c)"}{\fldrslt situs}} dan {\field{\*\fldinst {\rtlch HYPERLINK "mailto:info@example.com" }}{\fldrslt {\b email}}}.\par Halaman {\field{\*\fldinst PAGE}{\fldrslt 3}}.\par}"#;
+    let source = root.file("tautan.rtf", rtf);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-rtf-links",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(
+        content,
+        "Lihat [situs](https://example.com/a%20b%20%28c%29) dan [**email**](mailto:info@example.com).\n\nHalaman 3.\n"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Hyperlinks extracted: 2."), "{readme}");
+}
+
+#[test]
+fn rtf_unresolved_hyperlink_keeps_text_with_warning() {
+    let root = TempRoot::new("rtf-links-failed");
+    let output = root.output();
+    let rtf = br#"{\rtf1\ansi Buka {\field{\*\fldinst HYPERLINK \l "bagian1"}{\fldrslt bagian pertama}} dan {\field{\*\fldinst HYPERLINK "ftp://example.com/file"}{\fldrslt berkas}} sekarang.\par}"#;
+    let source = root.file("gagal.rtf", rtf);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-rtf-links-failed",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert_eq!(content, "Buka bagian pertama dan berkas sekarang.\n");
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial, "{:?}", manifest.warnings);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "LINKS_NOT_EXTRACTED"
+                && warning.message.contains("2 hyperlink(s)")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+}
+
+#[test]
+fn real_rtf_hyperlinks_are_extracted() {
+    let root = TempRoot::new("real-rtf-links");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("rtf_links.rtf");
+    let source = root.file("tautan.rtf", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-rtf-links",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(
+        content.contains(
+            "Kunjungi [situs contoh](https://example.com/halaman) dan [kirim email](mailto:info@example.com)."
+        ),
+        "{content}"
+    );
+    assert!(
+        content.contains(
+            "Buka [tautan berspasi](https://example.com/a%20b) lalu [**tautan tebal**](https://example.com/tebal)."
+        ),
+        "{content}"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Hyperlinks extracted: 4."), "{readme}");
+}
+
+#[test]
 fn real_rtf_headers_and_footers_are_extracted() {
     let root = TempRoot::new("real-rtf-header-footer");
     let output = root.output();

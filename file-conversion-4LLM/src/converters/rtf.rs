@@ -95,6 +95,15 @@ pub(crate) fn convert_at_depth(
             ),
         ));
     }
+    if parsed.links_failed > 0 {
+        warnings.push(warning(
+            "LINKS_NOT_EXTRACTED",
+            &format!(
+                "{} hyperlink(s) could not be resolved; their text is kept.",
+                parsed.links_failed
+            ),
+        ));
+    }
     if let Some(codepage) = parsed.codepage
         && codepage != 1252
     {
@@ -197,6 +206,12 @@ pub(crate) fn convert_at_depth(
             parsed.footers.len()
         ));
     }
+    if parsed.links_extracted > 0 {
+        summary.push(format!(
+            "Hyperlinks extracted: {}.",
+            parsed.links_extracted
+        ));
+    }
     if let Some(line) = parsed.embedded.summary() {
         summary.push(line);
     }
@@ -246,6 +261,8 @@ struct Parsed {
     annotations_failed: usize,
     legacy_lists: usize,
     list_items: usize,
+    links_extracted: usize,
+    links_failed: usize,
     footnotes: Vec<String>,
     endnotes: Vec<String>,
     comments: Vec<String>,
@@ -361,6 +378,122 @@ fn flags_for(styles: &[Style]) -> Emphasis {
     }
 }
 
+/// Append one character and keep emphasis markers around the non-space core.
+fn styled_push(current: &mut String, open: &mut Emphasis, character: char, emphasis: Emphasis) {
+    if *open != emphasis {
+        let opened = style_list(*open);
+        let desired = style_list(emphasis);
+        let mut common = 0usize;
+        while common < opened.len()
+            && common < desired.len()
+            && opened[common] == desired[common]
+        {
+            common += 1;
+        }
+        if opened.len() > common {
+            close_styles_in(current, &opened[common..]);
+        }
+        if !character.is_whitespace() && desired.len() > common {
+            for style in &desired[common..] {
+                current.push_str(style_marker(*style));
+            }
+            *open = emphasis;
+        } else if opened.len() > common {
+            *open = flags_for(&opened[..common]);
+        }
+    }
+    current.push(character);
+}
+
+fn close_styles_in(current: &mut String, styles: &[Style]) {
+    let trailing_start = current.trim_end().len();
+    let trailing = current[trailing_start..].to_string();
+    current.truncate(trailing_start);
+    for style in styles.iter().rev() {
+        current.push_str(style_marker(*style));
+    }
+    current.push_str(&trailing);
+}
+
+/// Read the target of an RTF `HYPERLINK` field instruction.
+///
+/// `None` means the field is not a hyperlink. `Some(None)` means a hyperlink
+/// whose target is missing or not a supported URL.
+fn parse_hyperlink(instruction: &str) -> Option<Option<String>> {
+    let text = instruction.trim();
+    let bytes = text.as_bytes();
+    if bytes.len() < 9 || !bytes[..9].eq_ignore_ascii_case(b"HYPERLINK") {
+        return None;
+    }
+    let rest = &text[9..];
+    if rest.starts_with(|character: char| !character.is_whitespace()) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let argument = if let Some(quoted) = rest.strip_prefix('"') {
+        quoted.find('"').map(|end| &quoted[..end])
+    } else {
+        let end = rest
+            .char_indices()
+            .find(|(_, character)| character.is_whitespace() || *character == '\\')
+            .map(|(index, _)| index)
+            .unwrap_or(rest.len());
+        (end > 0).then_some(&rest[..end])
+    };
+    let target = argument.map(str::trim).filter(|value| !value.is_empty());
+    Some(match target {
+        Some(value)
+            if value.starts_with("http://")
+                || value.starts_with("https://")
+                || value.starts_with("mailto:") =>
+        {
+            Some(value.to_string())
+        }
+        _ => None,
+    })
+}
+
+/// Keep the link label between brackets and outer spaces outside the link.
+fn wrap_link(inner: String, target: &str) -> String {
+    let trimmed = inner.trim();
+    if trimmed.is_empty() {
+        return inner;
+    }
+    let leading = inner.len() - inner.trim_start().len();
+    let trailing = inner.len() - inner.trim_end().len();
+    let label = trimmed.replace('\n', " ");
+    let escaped = target
+        .replace(' ', "%20")
+        .replace('(', "%28")
+        .replace(')', "%29");
+    format!(
+        "{}[{}]({}){}",
+        &inner[..leading],
+        label,
+        escaped,
+        &inner[inner.len() - trailing..]
+    )
+}
+
+struct FieldState {
+    depth: usize,
+    mode: FieldMode,
+    instruction: String,
+    content: String,
+    open: Emphasis,
+}
+
+enum FieldMode {
+    Instruction,
+    Result { target: Option<String> },
+}
+
+enum FieldTarget {
+    NotLink,
+    Link(String),
+    Unresolved,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CaptureKind {
     Footnote,
@@ -458,6 +591,10 @@ struct Parser<'a> {
     comments: Vec<String>,
     pending_author: Option<String>,
     capture: Option<Capture>,
+    field: Option<FieldState>,
+    pending_target: Option<FieldTarget>,
+    links_extracted: usize,
+    links_failed: usize,
     destination: Option<DestinationState>,
     headers: Vec<String>,
     footers: Vec<String>,
@@ -525,6 +662,10 @@ impl<'a> Parser<'a> {
             comments: Vec::new(),
             pending_author: None,
             capture: None,
+            field: None,
+            pending_target: None,
+            links_extracted: 0,
+            links_failed: 0,
             destination: None,
             headers: Vec::new(),
             footers: Vec::new(),
@@ -582,6 +723,15 @@ impl<'a> Parser<'a> {
                         && let Some(capture) = self.capture.take()
                     {
                         self.finish_capture(capture);
+                    }
+                    let closing_field = self
+                        .field
+                        .as_ref()
+                        .is_some_and(|field| field.depth == self.stack.len());
+                    if closing_field
+                        && let Some(field) = self.field.take()
+                    {
+                        self.finish_field(field);
                     }
                     if self.list_def_mode.is_some() && self.list_def_depth == self.stack.len() {
                         self.finish_list_def();
@@ -695,6 +845,8 @@ impl<'a> Parser<'a> {
             annotations_failed: self.annotations_failed,
             legacy_lists: self.legacy_lists,
             list_items: self.list_items,
+            links_extracted: self.links_extracted,
+            links_failed: self.links_failed,
             footnotes: self.footnotes,
             endnotes: self.endnotes,
             comments: self.comments,
@@ -738,39 +890,31 @@ impl<'a> Parser<'a> {
             capture.text.push(character);
             return;
         }
-        if self.open_emphasis != self.emphasis {
-            let open = style_list(self.open_emphasis);
-            let desired = style_list(self.emphasis);
-            let mut common = 0usize;
-            while common < open.len()
-                && common < desired.len()
-                && open[common] == desired[common]
-            {
-                common += 1;
+        let emphasis = self.emphasis;
+        if let Some(field) = self.field.as_mut() {
+            let FieldState {
+                mode,
+                instruction,
+                content,
+                open,
+                ..
+            } = field;
+            match mode {
+                FieldMode::Instruction => instruction.push(character),
+                FieldMode::Result { .. } => styled_push(content, open, character, emphasis),
             }
-            if open.len() > common {
-                self.close_styles(&open[common..]);
-            }
-            if !character.is_whitespace() && desired.len() > common {
-                for style in &desired[common..] {
-                    self.current.push_str(style_marker(*style));
-                }
-                self.open_emphasis = self.emphasis;
-            } else if open.len() > common {
-                self.open_emphasis = flags_for(&open[..common]);
-            }
+            return;
         }
-        self.current.push(character);
+        styled_push(
+            &mut self.current,
+            &mut self.open_emphasis,
+            character,
+            self.emphasis,
+        );
     }
 
     fn close_styles(&mut self, styles: &[Style]) {
-        let trailing_start = self.current.trim_end().len();
-        let trailing = self.current[trailing_start..].to_string();
-        self.current.truncate(trailing_start);
-        for style in styles.iter().rev() {
-            self.current.push_str(style_marker(*style));
-        }
-        self.current.push_str(&trailing);
+        close_styles_in(&mut self.current, styles);
     }
 
     fn close_emphasis(&mut self) {
@@ -844,6 +988,8 @@ impl<'a> Parser<'a> {
                         | "objdata"
                         | "shpinst"
                         | "pn"
+                        | "fldinst"
+                        | "fldrslt"
                 ) {
                     self.mark_group_skipped();
                 }
@@ -926,6 +1072,10 @@ impl<'a> Parser<'a> {
             self.legacy_word(word, param);
             return;
         }
+        if self.field.is_some() {
+            self.field_word(word, param);
+            return;
+        }
 
         if is_skipped_destination(word) {
             self.mark_group_skipped();
@@ -1002,6 +1152,9 @@ impl<'a> Parser<'a> {
                     self.mark_group_skipped();
                 }
             }
+            "field" => self.pending_target = None,
+            "fldinst" => self.begin_field_instruction(),
+            "fldrslt" => self.begin_field_result(),
             "footnote" => self.begin_capture(CaptureKind::Footnote),
             "listtext" | "pntext" => self.begin_capture(CaptureKind::ListText),
             "listtable" => self.begin_list_def(ListDefMode::Table),
@@ -1150,6 +1303,7 @@ impl<'a> Parser<'a> {
             | "pict"
             | "object"
             | "objdata"
+            | "fldinst"
             | "listtext"
             | "pntext"
             | "listtable"
@@ -1198,6 +1352,112 @@ impl<'a> Parser<'a> {
                 self.comments.push(body);
                 let marker = format!("[^c{}]", self.comments.len());
                 self.current.push_str(&marker);
+            }
+        }
+    }
+
+    fn begin_field_instruction(&mut self) {
+        if self.field.is_some() {
+            self.mark_group_skipped();
+            return;
+        }
+        self.field = Some(FieldState {
+            depth: self.stack.len(),
+            mode: FieldMode::Instruction,
+            instruction: String::new(),
+            content: String::new(),
+            open: Emphasis::default(),
+        });
+    }
+
+    fn begin_field_result(&mut self) {
+        if self.field.is_some() {
+            return;
+        }
+        let target = match self.pending_target.take() {
+            Some(FieldTarget::Link(target)) => Some(target),
+            _ => None,
+        };
+        self.field = Some(FieldState {
+            depth: self.stack.len(),
+            mode: FieldMode::Result { target },
+            instruction: String::new(),
+            content: String::new(),
+            open: Emphasis::default(),
+        });
+    }
+
+    fn field_word(&mut self, word: &str, param: Option<i32>) {
+        let instruction = self
+            .field
+            .as_ref()
+            .is_some_and(|field| matches!(field.mode, FieldMode::Instruction));
+        if word == "fldinst" {
+            self.mark_group_skipped();
+            return;
+        }
+        if word == "fldrslt" {
+            return;
+        }
+        match word {
+            "bin" => self.skip_binary(param),
+            "uc" => self.set_uc(param),
+            "u" => self.push_unicode(param),
+            "tab" => self.push('\t'),
+            "line" => self.push('\n'),
+            _ if instruction => {}
+            "plain" => self.set_emphasis(Emphasis::default()),
+            "b" => {
+                let mut next = self.emphasis;
+                next.bold = param != Some(0);
+                self.set_emphasis(next);
+            }
+            "i" => {
+                let mut next = self.emphasis;
+                next.italic = param != Some(0);
+                self.set_emphasis(next);
+            }
+            "strike" | "striked" => {
+                let mut next = self.emphasis;
+                next.strike = param != Some(0);
+                self.set_emphasis(next);
+            }
+            _ => {}
+        }
+    }
+
+    fn finish_field(&mut self, field: FieldState) {
+        let FieldState {
+            mode,
+            instruction,
+            mut content,
+            open,
+            ..
+        } = field;
+        match mode {
+            FieldMode::Instruction => {
+                let target = match parse_hyperlink(&instruction) {
+                    None => FieldTarget::NotLink,
+                    Some(Some(target)) => FieldTarget::Link(target),
+                    Some(None) => {
+                        self.links_failed += 1;
+                        FieldTarget::Unresolved
+                    }
+                };
+                self.pending_target = Some(target);
+            }
+            FieldMode::Result { target } => {
+                let open = style_list(open);
+                if !open.is_empty() {
+                    close_styles_in(&mut content, &open);
+                }
+                match target {
+                    Some(target) if !content.trim().is_empty() => {
+                        self.links_extracted += 1;
+                        self.current.push_str(&wrap_link(content, &target));
+                    }
+                    _ => self.current.push_str(&content),
+                }
             }
         }
     }
@@ -1685,7 +1945,6 @@ fn is_skipped_destination(word: &str) -> bool {
             | "themedata"
             | "datastore"
             | "colorschememapping"
-            | "fldinst"
             | "bkmkstart"
             | "bkmkend"
             | "pntxta"

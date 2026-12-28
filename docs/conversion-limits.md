@@ -223,6 +223,13 @@ setiap paket.
 - Teks tebal, miring, dan coret ditulis dengan penanda Markdown `**tebal**`,
   `*miring*`, dan `~~coret~~`. Spasi di sekitar teks berpenanda tetap di luar
   penanda. Perintah `\plain` menghapus format teks sesudahnya.
+- Hyperlink dari field `HYPERLINK` ditulis `[teks](url)` untuk URL `http`,
+  `https`, dan `mailto`, termasuk label berformat tebal/miring. Spasi di luar
+  tautan tetap di luar label. Field lain (misalnya `PAGE`) hanya menulis hasil
+  teksnya. Tautan ke tujuan yang tidak didukung atau tidak dapat dibaca
+  (misalnya tautan ke bookmark dalam dokumen) tetap menulis teksnya tanpa
+  tautan dan memberi peringatan `LINKS_NOT_EXTRACTED`. Jumlah hyperlink ditulis
+  di ringkasan.
 - Gambar PNG dan JPEG diekstrak ke `images/` dan diberi tautan Markdown.
   Gambar ganda yang identik hanya disimpan sekali. Format gambar lain, data
   rusak, atau gambar di atas 16 MiB diberi peringatan `IMAGES_NOT_EXTRACTED`.
@@ -488,3 +495,6 @@ setiap paket.
 - Hyperlink PPTX sekarang diekstrak ke `[teks](url)` untuk URL eksternal dan
   `[teks](#slide-N)` untuk slide lain, termasuk di sel tabel. Sebelumnya
   tautan dibuang dan hanya teksnya yang tersisa.
+- Hyperlink RTF sekarang diekstrak ke `[teks](url)` untuk URL `http`, `https`,
+  dan `mailto`, termasuk label tebal dan tautan dari file RTF nyata
+  LibreOffice. Sebelumnya tautan dibuang dan hanya teksnya yang tersisa.
