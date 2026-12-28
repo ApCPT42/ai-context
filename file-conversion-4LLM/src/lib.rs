@@ -34,6 +34,7 @@ mod dispatcher;
 mod error;
 mod manifest;
 mod ocr;
+mod office_password;
 mod ooxml;
 mod staging;
 mod text;

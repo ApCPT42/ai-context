@@ -508,6 +508,18 @@ impl Cfb<'_> {
     }
 }
 
+/// Names of all streams in a compound file.
+pub(crate) fn cfb_stream_names(bytes: &[u8]) -> Option<Vec<String>> {
+    let cfb = parse_cfb(bytes)?;
+    Some(
+        cfb.entries
+            .iter()
+            .filter(|entry| entry.kind == 2)
+            .map(|entry| entry.name.clone())
+            .collect(),
+    )
+}
+
 /// Read one named stream from a compound file, such as `Workbook` in legacy XLS.
 pub(crate) fn cfb_stream(bytes: &[u8], names: &[&str]) -> Option<Vec<u8>> {
     let cfb = parse_cfb(bytes)?;

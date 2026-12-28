@@ -142,7 +142,11 @@ pub fn detect_file(path: &Path) -> Result<Detection, ConvertError> {
         // Office packages are ZIP archives; PDF is a PDF file. Other binary
         // signatures still fail, even when the extension claims otherwise.
         let allowed = match format {
-            Format::Xlsx | Format::Docx | Format::Pptx | Format::Odt => kind.contains("ZIP"),
+            // Password-protected OOXML files are compound files, not ZIP
+            // archives, so allow that signature and check it in the converter.
+            Format::Xlsx | Format::Docx | Format::Pptx | Format::Odt => {
+                kind.contains("ZIP") || kind.contains("legacy Office")
+            }
             Format::Doc | Format::Xls => kind.contains("legacy Office"),
             Format::Pdf => kind.contains("PDF"),
             Format::Png => kind.contains("PNG"),

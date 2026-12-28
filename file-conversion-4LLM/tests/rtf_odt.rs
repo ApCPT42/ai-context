@@ -78,6 +78,42 @@ Baris\line dua\par
 }"
 }
 
+fn odt_with_password() -> Vec<u8> {
+    let manifest = r#"<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">
+ <manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.text"/>
+ <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml">
+  <manifest:encryption-data manifest:checksum-type="SHA256" manifest:checksum="abc"/>
+ </manifest:file-entry>
+</manifest:manifest>"#;
+    package_bytes(&[
+        ("mimetype", b"application/vnd.oasis.opendocument.text"),
+        ("META-INF/manifest.xml", manifest.as_bytes()),
+        ("content.xml", b"<encrypted/>"),
+    ])
+}
+
+#[test]
+fn odt_with_password_is_rejected() {
+    let root = TempRoot::new("odt-password");
+    let output = root.output();
+    let source = root.file("rahasia.odt", &odt_with_password());
+
+    detect_file(&source).unwrap();
+    let error = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-odt-password",
+    ))
+    .unwrap_err();
+    assert!(matches!(&error, ConvertError::PasswordProtected { .. }));
+    assert_eq!(error.code(), "password_protected");
+    let message = error.to_string();
+    assert!(message.contains("password"), "{message}");
+    assert!(message.contains("ODT"), "{message}");
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+}
+
 fn odt() -> Vec<u8> {
     let content = r#"<?xml version="1.0" encoding="UTF-8"?>
 <office:document-content

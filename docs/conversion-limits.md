@@ -369,7 +369,10 @@ setiap paket.
   pesan yang jelas. Setiap konversi `.doc` memakai profil LibreOffice sementara.
 - Macro tidak dibaca atau dijalankan.
 - Gambar dan tautan remote tidak diunduh.
-- File Office yang dilindungi password belum diuji.
+- File Office dan ODT yang dilindungi password ditolak sebelum konversi
+  dengan kode `password_protected` dan pesan yang menyebut format serta cara
+  menghapus password. Ini berlaku untuk DOCX, XLSX, PPTX, DOC, XLS, dan ODT.
+  Password tidak ditebak, file tidak diubah, dan tidak ada paket yang ditulis.
 
 ## Perbaikan dari uji ini
 
@@ -572,3 +575,8 @@ setiap paket.
   dan RTF nyata Word serta ODT nyata LibreOffice. Instruksi field di komentar
   DOCX nyata juga tidak lagi ikut masuk. Sebelumnya tanggal dan status selesai
   dibuang.
+- File Office dan ODT yang dilindungi password sekarang ditolak dengan pesan
+  yang jelas dan kode `password_protected`, termasuk file DOCX, XLSX, PPTX,
+  DOC, dan XLS nyata Word, Excel, dan PowerPoint. Sebelumnya file DOCX, XLSX,
+  dan PPTX gagal sebagai binary input atau gagal dibaca, sedangkan DOC, XLS,
+  dan ODT gagal tanpa pesan password.

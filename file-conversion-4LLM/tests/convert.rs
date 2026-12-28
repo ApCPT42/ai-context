@@ -52,6 +52,14 @@ fn read_manifest(package: &Path) -> Manifest {
     serde_json::from_str(&text).unwrap()
 }
 
+fn fixture(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join(name);
+    fs::read(&path).unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()))
+}
+
 #[test]
 fn converts_txt_into_readme_manifest_and_content() {
     let root = TempRoot::new("txt");
@@ -235,6 +243,34 @@ fn rejects_binary_content_even_with_text_extension() {
         other => panic!("unexpected error: {other:?}"),
     }
     assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+}
+
+#[test]
+fn rejects_password_protected_office_files() {
+    for (name, format) in [
+        ("docx_password.docx", "DOCX"),
+        ("xlsx_password.xlsx", "XLSX"),
+        ("pptx_password.pptx", "PPTX"),
+        ("doc_password.doc", "DOC"),
+        ("xls_password.xls", "XLS"),
+    ] {
+        let root = TempRoot::new("password");
+        let output = root.output();
+        let source = root.file(name, &fixture(name));
+
+        detect_file(&source).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let error = convert(&ConvertRequest::new(
+            source.as_path(),
+            output.as_path(),
+            "task-password",
+        ))
+        .unwrap_err();
+        assert_eq!(error.code(), "password_protected", "{name}: {error}");
+        let message = error.to_string();
+        assert!(message.contains("password"), "{name}: {message}");
+        assert!(message.contains(format), "{name}: {message}");
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0, "{name}");
+    }
 }
 
 #[test]

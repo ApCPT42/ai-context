@@ -72,6 +72,11 @@ pub enum ConvertError {
         max_side: u32,
     },
 
+    #[error(
+        "{format} file is protected by a password and cannot be converted; open the file in its app, remove the password, save it again, and retry"
+    )]
+    PasswordProtected { format: String },
+
     #[error("RTF could not be read: {message}")]
     InvalidRtf { message: String },
 
@@ -131,6 +136,7 @@ impl ConvertError {
             Self::PdfEngineMissing { .. } => "pdf_engine_missing",
             Self::InvalidImage { .. } => "invalid_image",
             Self::ImageTooLarge { .. } => "image_too_large",
+            Self::PasswordProtected { .. } => "password_protected",
             Self::InvalidRtf { .. } => "invalid_rtf",
             Self::InvalidOdt { .. } => "invalid_odt",
             Self::InputTooLarge { .. } => "input_too_large",

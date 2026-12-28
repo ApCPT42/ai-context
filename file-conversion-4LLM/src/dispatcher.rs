@@ -107,6 +107,8 @@ pub fn convert(request: &ConvertRequest) -> Result<ConversionOutcome, ConvertErr
         .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".to_string());
 
+    crate::office_password::check(detection.format, &bytes)?;
+
     let converted = match detection.format {
         Format::Xlsx => converters::xlsx::convert(&source_stem, &bytes)?,
         Format::Xls => converters::xls::convert(&source_stem, &bytes)?,
