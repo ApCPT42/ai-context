@@ -169,6 +169,16 @@ setiap paket.
   `sheet`, `cell`, `author`, dan `text`. Nama penulis diambil dari data
   komentar; tanpa nama, `author` berisi string kosong. Jumlah komentar ditulis
   di `comment_count`.
+- Hyperlink sel dari record `HLINK` diekstrak ke `metadata/hyperlinks.json`
+  dan daftar `hyperlinks` per sheet di `metadata/workbook.json` dengan
+  `cell` dan `target`. Jumlah hyperlink ditulis di `hyperlink_count`. Hyperlink
+  juga ditulis ke `content.md` di bagian `## Hyperlinks` sebagai
+  `- Sheet!Cell: [teks sel](url)`; teks kosong atau sama dengan target ditulis
+  `- Sheet!Cell: <url>`. Hyperlink internal ditulis `[teks](#Sheet!Cell)`.
+  Rentang sel hyperlink diekspansi per sel, maksimal 5000 entri per workbook.
+  URL, `mailto`, path UNC, dan tautan internal didukung. Moniker lain (misalnya
+  tautan file lokal) atau record yang rusak memberi peringatan
+  `HYPERLINKS_NOT_EXTRACTED`.
 - Format tampilan sel angka mengikuti format tampilan Excel, misalnya
   `00001`, `1,200.50`, `12.5%`, dan `$1,234.50`, termasuk sel formula. Tanggal
   memakai ISO 8601. Format yang belum didukung tetap memakai nilai mentah dan
@@ -507,3 +517,8 @@ setiap paket.
 - Outline/bookmark PDF sekarang diekstrak ke bagian `## Outline` dengan tautan
   ke halaman atau URL, termasuk outline bertingkat dari file PDF nyata
   LibreOffice. Sebelumnya outline dibuang tanpa peringatan.
+- Hyperlink XLS sekarang diekstrak dari record `HLINK` ke `content.md` bagian
+  `## Hyperlinks` dan ke `metadata/hyperlinks.json` serta
+  `metadata/workbook.json`, termasuk URL, `mailto`, tautan internal, dan
+  rentang sel dari file XLS nyata Excel. Sebelumnya target hyperlink dibuang
+  tanpa peringatan.

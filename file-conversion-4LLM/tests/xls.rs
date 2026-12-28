@@ -13,6 +13,7 @@ const FORMATS: &[u8] = include_bytes!("fixtures/xls_formats.xls");
 const IMAGES: &[u8] = include_bytes!("fixtures/xls_images.xls");
 const CHARTS: &[u8] = include_bytes!("fixtures/xls_charts.xls");
 const SCATTER: &[u8] = include_bytes!("fixtures/xls_scatter.xls");
+const LINKS: &[u8] = include_bytes!("fixtures/xls_links.xls");
 
 struct TempRoot {
     path: PathBuf,
@@ -176,7 +177,9 @@ fn real_xls_merged_cells_and_comments_are_extracted() {
         .find(|warning| warning.code == "LEGACY_XLS_LIMITS")
         .unwrap();
     assert!(
-        limits.message.contains("comments, cell display formats, images, and chart data"),
+        limits
+            .message
+            .contains("comments, cell display formats, images, chart data, and hyperlinks"),
         "{}",
         limits.message
     );
@@ -395,6 +398,99 @@ fn real_xls_images_are_extracted() {
     );
     let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
     assert!(readme.contains("Images: 2."), "{readme}");
+}
+
+#[test]
+fn real_xls_hyperlinks_are_extracted() {
+    let root = TempRoot::new("links");
+    let output = root.output();
+    let source = root.file("tautan.xls", LINKS);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xls-links",
+    ))
+    .unwrap();
+
+    let workbook: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(outcome.package_dir.join("metadata/workbook.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(workbook["hyperlink_count"], 5, "{workbook}");
+    let sheets = workbook["sheets"].as_array().unwrap();
+    let sheet = sheets
+        .iter()
+        .find(|sheet| sheet["name"] == "Tautan")
+        .unwrap();
+    let links = sheet["hyperlinks"].as_array().unwrap();
+    assert_eq!(links.len(), 5, "{sheet}");
+    assert_eq!(links[0]["cell"], "A1");
+    assert_eq!(links[0]["target"], "https://example.com/laporan");
+    assert_eq!(links[1]["cell"], "A2");
+    assert_eq!(links[1]["target"], "mailto:info@example.com");
+    assert_eq!(links[2]["cell"], "A3");
+    assert_eq!(links[2]["target"], "Data!A1");
+    assert_eq!(links[3]["cell"], "B1");
+    assert_eq!(links[3]["target"], "https://example.com/a b");
+    assert_eq!(links[4]["cell"], "C1");
+    assert_eq!(links[4]["target"], "https://example.com/a b");
+
+    let metadata: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(outcome.package_dir.join("metadata/hyperlinks.json")).unwrap(),
+    )
+    .unwrap();
+    let entries = metadata["hyperlinks"].as_array().unwrap();
+    assert_eq!(entries.len(), 5);
+    assert_eq!(entries[0]["sheet"], "Tautan");
+    assert_eq!(entries[0]["cell"], "A1");
+    assert_eq!(entries[0]["target"], "https://example.com/laporan");
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(
+        content.contains("- Tautan!A1: [Situs Laporan](https://example.com/laporan)"),
+        "{content}"
+    );
+    assert!(
+        content.contains("- Tautan!A2: [Kirim Email](mailto:info@example.com)"),
+        "{content}"
+    );
+    assert!(
+        content.contains("- Tautan!A3: [Ke Data A1](#Data!A1)"),
+        "{content}"
+    );
+    assert!(
+        content.contains("- Tautan!B1: [Campuran](https://example.com/a%20b)"),
+        "{content}"
+    );
+    assert!(
+        content.contains("- Tautan!C1: [Sel gabungan](https://example.com/a%20b)"),
+        "{content}"
+    );
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(
+        manifest
+            .artifacts
+            .iter()
+            .any(|item| item.kind == "hyperlinks" && item.path == "metadata/hyperlinks.json")
+    );
+    assert!(
+        manifest
+            .artifacts
+            .iter()
+            .any(|item| item.kind == "content" && item.path == "content.md")
+    );
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "HYPERLINKS_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Hyperlinks: 5."), "{readme}");
 }
 
 #[test]

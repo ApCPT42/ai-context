@@ -13,6 +13,21 @@ use crate::staging::sanitize_stem;
 
 /// Largest image copied from the workbook.
 const MAX_XLS_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+/// Most hyperlink entries written from one workbook.
+const MAX_XLS_HYPERLINKS: usize = 5000;
+/// HLINK option flags ([MS-OSHARED] Hyperlink Object).
+const HLINK_URL: u32 = 0x0001;
+const HLINK_PLACE: u32 = 0x0008;
+const HLINK_LABEL: u32 = 0x0010;
+const HLINK_TARGET_FRAME: u32 = 0x0080;
+const HLINK_UNC_PATH: u32 = 0x0100;
+/// StdLink and URL moniker class ids, as stored on disk.
+const STD_LINK_CLSID: [u8; 16] = [
+    0xD0, 0xC9, 0xEA, 0x79, 0xF9, 0xBA, 0xCE, 0x11, 0x8C, 0x82, 0x00, 0xAA, 0x00, 0x4B, 0xA9, 0x0B,
+];
+const URL_MONIKER_CLSID: [u8; 16] = [
+    0xE0, 0xC9, 0xEA, 0x79, 0xF9, 0xBA, 0xCE, 0x11, 0x8C, 0x82, 0x00, 0xAA, 0x00, 0x4B, 0xA9, 0x0B,
+];
 
 /// Convert one legacy XLS workbook into CSV tables and workbook metadata.
 pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, ConvertError> {
@@ -40,6 +55,11 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
     let biff = parse_biff_metadata(bytes);
     let mut image_entries: Vec<Value> = Vec::new();
     let mut chart_entries: Vec<Value> = Vec::new();
+    let mut hyperlink_rows: Vec<(String, String, String, bool, String)> = Vec::new();
+    let mut hyperlink_failures = biff
+        .as_ref()
+        .map(|metadata| metadata.hyperlink_failures)
+        .unwrap_or(0);
     let mut sheet_values: HashMap<String, Vec<Vec<String>>> = HashMap::new();
 
     for (index, name) in names.iter().enumerate() {
@@ -117,6 +137,44 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         }
         sheet_values.insert(name.clone(), rows.clone());
 
+        let mut sheet_hyperlinks: Vec<Value> = Vec::new();
+        if let Some(info) = biff_sheet {
+            for link in &info.hyperlinks {
+                let mut overflow = false;
+                for row in link.row_first..=link.row_last {
+                    for col in link.col_first..=link.col_last {
+                        if hyperlink_rows.len() >= MAX_XLS_HYPERLINKS {
+                            overflow = true;
+                            break;
+                        }
+                        let cell = cell_label(row as u32, col as u32);
+                        let label = rows
+                            .get(row as usize)
+                            .and_then(|line| line.get(col as usize))
+                            .map(|value| value.trim().to_string())
+                            .unwrap_or_default();
+                        sheet_hyperlinks.push(json!({
+                            "cell": cell,
+                            "target": link.target,
+                        }));
+                        hyperlink_rows.push((
+                            name.clone(),
+                            cell,
+                            link.target.clone(),
+                            link.internal,
+                            label,
+                        ));
+                    }
+                    if overflow {
+                        break;
+                    }
+                }
+                if overflow {
+                    hyperlink_failures += 1;
+                }
+            }
+        }
+
         if rows.is_empty() || columns == 0 {
             empty_sheets.push(name.clone());
             sheets.push(json!({
@@ -127,6 +185,7 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
                 "columns": 0,
                 "merged": sheet_merged,
                 "comments": sheet_comments,
+                "hyperlinks": sheet_hyperlinks,
             }));
             continue;
         }
@@ -146,6 +205,7 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             "columns": columns,
             "merged": sheet_merged,
             "comments": sheet_comments,
+            "hyperlinks": sheet_hyperlinks,
         }));
         converted.summary.push(format!(
             "Sheet '{name}': {row_count} rows, {columns} columns."
@@ -246,6 +306,7 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         "sheets": sheets,
         "formula_count": formulas.len(),
         "comment_count": comments_json.len(),
+        "hyperlink_count": hyperlink_rows.len(),
         "image_count": image_count,
         "images": image_entries,
         "chart_count": chart_count,
@@ -269,6 +330,59 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         converted
             .artifacts
             .push(artifact("formulas", "metadata/formulas.json"));
+    }
+
+    if !hyperlink_rows.is_empty() {
+        let mut content = String::from("## Hyperlinks\n\n");
+        for (sheet, cell, target, internal, label) in &hyperlink_rows {
+            let position = format!("{sheet}!{cell}");
+            let label = label.trim();
+            if *internal {
+                let shown = if label.is_empty() { target.as_str() } else { label };
+                content.push_str(&format!(
+                    "- {position}: [{}](#{})\n",
+                    markdown_link_label(shown),
+                    escape_link_target(target)
+                ));
+            } else if label.is_empty() || label == target {
+                content.push_str(&format!(
+                    "- {position}: <{}>\n",
+                    escape_link_target(target)
+                ));
+            } else {
+                content.push_str(&format!(
+                    "- {position}: [{}]({})\n",
+                    markdown_link_label(label),
+                    escape_link_target(target)
+                ));
+            }
+        }
+        converted.files.push(OutputFile {
+            path: "content.md".to_string(),
+            bytes: content.into_bytes(),
+        });
+        converted.artifacts.push(artifact("content", "content.md"));
+        let entries: Vec<Value> = hyperlink_rows
+            .iter()
+            .map(|(sheet, cell, target, _, _)| {
+                json!({
+                    "sheet": sheet,
+                    "cell": cell,
+                    "target": target,
+                })
+            })
+            .collect();
+        let body = json!({
+            "schema_version": 1,
+            "hyperlinks": entries,
+        });
+        push_json(&mut converted.files, "metadata/hyperlinks.json", &body)?;
+        converted
+            .artifacts
+            .push(artifact("hyperlinks", "metadata/hyperlinks.json"));
+        converted
+            .summary
+            .push(format!("Hyperlinks: {}.", hyperlink_rows.len()));
     }
 
     let comment_count = comments_json.len();
@@ -356,10 +470,18 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             "A chart had more cached points than the limit; later points were left out.",
         ));
     }
+    if hyperlink_failures > 0 {
+        converted.warnings.push(warning(
+            "HYPERLINKS_NOT_EXTRACTED",
+            &format!(
+                "{hyperlink_failures} hyperlink record(s) could not be read, use an unsupported link type, or exceed the {MAX_XLS_HYPERLINKS}-entry limit; some link targets are not in the package."
+            ),
+        ));
+    }
     let limits_message = if biff.is_some() {
-        "Legacy XLS conversion keeps cell values, formulas, merged cells, comments, cell display formats, images, and chart data."
+        "Legacy XLS conversion keeps cell values, formulas, merged cells, comments, cell display formats, images, chart data, and hyperlinks."
     } else {
-        "Legacy XLS conversion keeps cell values and formulas. Charts, images, comments, merged cells, and cell display formats are not extracted."
+        "Legacy XLS conversion keeps cell values and formulas. Charts, images, comments, merged cells, cell display formats, and hyperlinks are not extracted."
     };
     converted
         .warnings
@@ -381,6 +503,7 @@ struct BiffMetadata {
     image_failures: usize,
     charts: Vec<BiffChart>,
     chart_failures: usize,
+    hyperlink_failures: usize,
 }
 
 struct BiffChart {
@@ -491,6 +614,16 @@ struct BiffSheetMeta {
     merged: Vec<String>,
     comments: Vec<BiffComment>,
     formats: HashMap<(u16, u16), String>,
+    hyperlinks: Vec<BiffHyperlink>,
+}
+
+struct BiffHyperlink {
+    row_first: u16,
+    row_last: u16,
+    col_first: u16,
+    col_last: u16,
+    target: String,
+    internal: bool,
 }
 
 struct BiffComment {
@@ -557,6 +690,7 @@ fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
     let xtis = parse_extern_sheets(&records, first_sheet);
     let supbooks = parse_supbooks(&records, first_sheet);
     let (charts, chart_failures) = collect_charts(&records, &boundsheets, &xtis, &supbooks);
+    let mut hyperlink_failures = 0usize;
     let mut sheets = Vec::new();
     for sheet in &boundsheets {
         let start_pos = sheet.position;
@@ -569,6 +703,7 @@ fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
         };
         let mut merged = Vec::new();
         let mut comments = Vec::new();
+        let mut hyperlinks = Vec::new();
         let mut formats: HashMap<(u16, u16), String> = HashMap::new();
         let mut pending_comments: VecDeque<String> = VecDeque::new();
         let mut txo: Option<TxoTail> = None;
@@ -597,6 +732,19 @@ fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
                 continue;
             }
             match id {
+                0x01B8 => {
+                    let mut joined = payload.to_vec();
+                    let mut next = index + 1;
+                    while next < records.len() && records[next].1 == 0x003C {
+                        joined.extend_from_slice(records[next].2);
+                        next += 1;
+                    }
+                    match parse_hlink(&joined) {
+                        Some(link) => hyperlinks.push(link),
+                        None => hyperlink_failures += 1,
+                    }
+                    index = next - 1;
+                }
                 0x00E5 => merged.extend(parse_merged_cells(payload)),
                 0x0203 | 0x027E | 0x0006 => {
                     if payload.len() >= 6 {
@@ -690,6 +838,7 @@ fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
             merged,
             comments,
             formats,
+            hyperlinks,
         });
     }
     Some(BiffMetadata {
@@ -698,6 +847,7 @@ fn parse_biff_metadata(bytes: &[u8]) -> Option<BiffMetadata> {
         image_failures,
         charts,
         chart_failures,
+        hyperlink_failures,
     })
 }
 
@@ -852,6 +1002,124 @@ fn parse_format_record(payload: &[u8]) -> Option<(u16, String)> {
     let count = *payload.get(2)? as usize;
     let code = decode_biff_chars(payload, 3, count, false);
     (!code.is_empty()).then_some((format_id, code))
+}
+
+/// Parse one BIFF8 HLINK record. Returns URL, mailto, UNC, and internal
+/// workbook-cell targets; other monikers (for example local files) are not
+/// supported and return `None`.
+fn parse_hlink(data: &[u8]) -> Option<BiffHyperlink> {
+    if data.len() < 32 {
+        return None;
+    }
+    let row_first = read_u16(data, 0)?;
+    let row_last = read_u16(data, 2)?;
+    let col_first = read_u16(data, 4)?;
+    let col_last = read_u16(data, 6)?;
+    if row_last < row_first || col_last < col_first || col_last > 255 {
+        return None;
+    }
+    if data.get(8..24)? != STD_LINK_CLSID {
+        return None;
+    }
+    if read_u32(data, 24)? != 2 {
+        return None;
+    }
+    let flags = read_u32(data, 28)?;
+    let mut pos = 32usize;
+    if flags & HLINK_LABEL != 0 {
+        read_hlink_string(data, &mut pos)?;
+    }
+    if flags & HLINK_TARGET_FRAME != 0 {
+        read_hlink_string(data, &mut pos)?;
+    }
+    let mut url: Option<String> = None;
+    if flags & HLINK_URL != 0 {
+        if flags & HLINK_UNC_PATH != 0 {
+            let value = read_hlink_string(data, &mut pos)?.trim().to_string();
+            if !value.is_empty() {
+                url = Some(value);
+            }
+        } else {
+            if data.get(pos..pos + 16)? != URL_MONIKER_CLSID {
+                return None;
+            }
+            pos += 16;
+            let size = read_u32(data, pos)? as usize;
+            pos += 4;
+            let available = data.len().saturating_sub(pos);
+            let take = size.min(available);
+            let value = decode_utf16le_until_nul(data, pos, take).trim().to_string();
+            pos += take;
+            if !value.is_empty() {
+                url = Some(value);
+            }
+        }
+    }
+    let mut location: Option<String> = None;
+    if flags & HLINK_PLACE != 0 {
+        let value = read_hlink_string(data, &mut pos)?.trim().to_string();
+        if !value.is_empty() {
+            location = Some(value);
+        }
+    }
+    let (target, internal) = match (url, location) {
+        (Some(url), Some(location)) => (format!("{url}#{location}"), false),
+        (Some(url), None) => (url, false),
+        (None, Some(location)) => (location, true),
+        (None, None) => return None,
+    };
+    Some(BiffHyperlink {
+        row_first,
+        row_last,
+        col_first,
+        col_last,
+        target,
+        internal,
+    })
+}
+
+fn read_hlink_string(data: &[u8], pos: &mut usize) -> Option<String> {
+    let count = read_u32(data, *pos)? as usize;
+    *pos = (*pos).checked_add(4)?;
+    let byte_len = count.checked_mul(2)?;
+    let end = pos.checked_add(byte_len)?;
+    let slice = data.get(*pos..end)?;
+    let mut units = Vec::with_capacity(count.min(4096));
+    for pair in slice.chunks_exact(2) {
+        units.push(u16::from_le_bytes([pair[0], pair[1]]));
+    }
+    *pos = end;
+    Some(
+        String::from_utf16_lossy(&units)
+            .trim_end_matches('\0')
+            .to_string(),
+    )
+}
+
+fn decode_utf16le_until_nul(data: &[u8], offset: usize, byte_len: usize) -> String {
+    let end = offset.saturating_add(byte_len).min(data.len());
+    let slice = data.get(offset..end).unwrap_or_default();
+    let mut units = Vec::with_capacity(slice.len() / 2);
+    for pair in slice.chunks_exact(2) {
+        let value = u16::from_le_bytes([pair[0], pair[1]]);
+        if value == 0 {
+            break;
+        }
+        units.push(value);
+    }
+    String::from_utf16_lossy(&units)
+}
+
+/// Keep a Markdown link target on one line and stop a stray `)` from ending it.
+fn escape_link_target(target: &str) -> String {
+    target
+        .replace(' ', "%20")
+        .replace('(', "%28")
+        .replace(')', "%29")
+}
+
+fn markdown_link_label(text: &str) -> String {
+    text.replace('[', "\\[").replace(']', "\\]")
 }
 
 fn parse_merged_cells(payload: &[u8]) -> Vec<String> {
