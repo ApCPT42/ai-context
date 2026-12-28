@@ -19,6 +19,8 @@ const MAX_IMAGE_PART: u64 = 16 * 1024 * 1024;
 const MAX_SHEET_ROWS: u32 = 100_000;
 const MAX_SHEET_COLUMNS: u32 = 512;
 const MAX_PIVOT_SHARED_ITEMS: usize = 1_000;
+/// Most hyperlink entries written from one workbook.
+const MAX_XLSX_HYPERLINKS: usize = 5_000;
 
 const BUILTIN_FORMATS: &[&str] = &[
     // 0-8
@@ -109,6 +111,8 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
     };
 
     let mut used_tables = BTreeSet::new();
+    let mut hyperlink_rows: Vec<HyperlinkRow> = Vec::new();
+    let mut hyperlink_failures = 0usize;
     let mut sheet_meta: Vec<Value> = Vec::new();
     let mut formulas_json: Vec<Value> = Vec::new();
     let mut comments_json: Vec<Value> = Vec::new();
@@ -311,6 +315,15 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             .max()
             .unwrap_or(0);
 
+        let sheet_hyperlinks = resolve_sheet_hyperlinks(
+            &sheet.name,
+            &parsed.hyperlinks,
+            &parsed.cells,
+            &sheet_rels,
+            &mut hyperlink_rows,
+            &mut hyperlink_failures,
+        );
+
         let table_path = if rows > 0 && columns > 0 {
             let path = unique_table(&mut used_tables, &sheet.name);
             converted.files.push(OutputFile {
@@ -484,15 +497,6 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             }
         }
 
-        let hyperlinks: Vec<Value> = parsed
-            .hyperlinks
-            .iter()
-            .filter_map(|(cell, rel_id)| {
-                let rel = sheet_rels.get(rel_id)?;
-                Some(json!({"cell": cell, "target": rel.target}))
-            })
-            .collect();
-
         sheet_meta.push(json!({
             "name": sheet.name,
             "index": index,
@@ -503,7 +507,7 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
             "merged": parsed.merges,
             "hidden_rows": parsed.hidden_rows,
             "hidden_columns": parsed.hidden_columns,
-            "hyperlinks": hyperlinks,
+            "hyperlinks": sheet_hyperlinks,
             "auto_filter": parsed.auto_filter,
             "images": sheet_images,
             "charts": sheet_charts,
@@ -554,6 +558,7 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         "charts": chart_entries,
         "formula_count": formulas_json.len(),
         "comment_count": comments_json.len(),
+        "hyperlink_count": hyperlink_rows.len(),
         "conditional_formatting_count": conditional_json.len(),
         "data_validation_count": validation_json.len(),
         "pivot_table_count": pivot_json.len(),
@@ -666,6 +671,66 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         summary.push(format!("Pivot tables: {count}."));
     }
 
+    if !hyperlink_rows.is_empty() {
+        let mut content = String::from("## Hyperlinks\n\n");
+        for link in &hyperlink_rows {
+            let position = format!("{}!{}", link.sheet, link.cell);
+            let label = link.label.trim();
+            if link.internal {
+                let shown = if label.is_empty() {
+                    link.target.as_str()
+                } else {
+                    label
+                };
+                content.push_str(&format!(
+                    "- {position}: [{}](#{})\n",
+                    markdown_link_label(shown),
+                    escape_link_target(&link.target)
+                ));
+            } else if label.is_empty() || label == link.target {
+                content.push_str(&format!(
+                    "- {position}: <{}>\n",
+                    escape_link_target(&link.target)
+                ));
+            } else {
+                content.push_str(&format!(
+                    "- {position}: [{}]({})\n",
+                    markdown_link_label(label),
+                    escape_link_target(&link.target)
+                ));
+            }
+        }
+        converted.files.push(OutputFile {
+            path: "content.md".to_string(),
+            bytes: content.into_bytes(),
+        });
+        converted.artifacts.push(artifact("content", "content.md"));
+        let entries: Vec<Value> = hyperlink_rows
+            .iter()
+            .map(|link| {
+                json!({
+                    "sheet": link.sheet,
+                    "cell": link.cell,
+                    "target": link.target,
+                })
+            })
+            .collect();
+        let body = json!({
+            "schema_version": 1,
+            "hyperlinks": entries,
+        });
+        let mut bytes = serde_json::to_vec_pretty(&body)
+            .map_err(|error| invalid_xlsx(&format!("could not build hyperlink JSON: {error}")))?;
+        bytes.push(b'\n');
+        converted.files.push(OutputFile {
+            path: "metadata/hyperlinks.json".to_string(),
+            bytes,
+        });
+        converted
+            .artifacts
+            .push(artifact("hyperlinks", "metadata/hyperlinks.json"));
+        summary.push(format!("Hyperlinks: {}.", hyperlink_rows.len()));
+    }
     if image_count > 0 {
         summary.push(format!("Images: {image_count}."));
     }
@@ -673,6 +738,7 @@ pub(crate) fn convert(source_stem: &str, bytes: &[u8]) -> Result<Converted, Conv
         summary.push(format!("Charts: {chart_count}."));
     }
 
+    findings.hyperlinks = hyperlink_failures;
     findings.chart_cache_truncated = chart_cache_truncated;
     converted.warnings = findings.to_warnings(chart_count);
     converted.summary = summary;
@@ -684,6 +750,7 @@ struct Findings {
     pivots: usize,
     shared_formula: bool,
     comments: usize,
+    hyperlinks: usize,
     external_links: usize,
     macros: bool,
     limit: bool,
@@ -794,6 +861,15 @@ impl Findings {
                 ),
             ));
         }
+        if self.hyperlinks > 0 {
+            warnings.push(warning(
+                "HYPERLINKS_NOT_EXTRACTED",
+                &format!(
+                    "{} hyperlink record(s) could not be read, use an unsupported link type, point to a missing relationship, or exceed the {MAX_XLSX_HYPERLINKS}-entry limit.",
+                    self.hyperlinks
+                ),
+            ));
+        }
         if self.external_links > 0 {
             warnings.push(warning(
                 "EXTERNAL_LINKS_IGNORED",
@@ -845,13 +921,28 @@ struct FormulaRecord {
     shared_si: Option<u32>,
 }
 
+struct SheetHyperlink {
+    reference: String,
+    rel_id: Option<String>,
+    location: Option<String>,
+    display: Option<String>,
+}
+
+struct HyperlinkRow {
+    sheet: String,
+    cell: String,
+    target: String,
+    internal: bool,
+    label: String,
+}
+
 struct ParsedSheet {
     cells: Vec<SheetCell>,
     formulas: Vec<FormulaRecord>,
     merges: Vec<String>,
     hidden_rows: Vec<u32>,
     hidden_columns: Vec<String>,
-    hyperlinks: Vec<(String, String)>,
+    hyperlinks: Vec<SheetHyperlink>,
     drawing_rel: Option<String>,
     auto_filter: Option<String>,
     conditional_rules: Vec<ConditionalRule>,
@@ -1238,6 +1329,11 @@ fn parse_sheet(
                                 parsed.pivot_parts.push(rel_id);
                             }
                         }
+                        "hyperlink" => {
+                            if let Some(link) = parse_hyperlink_attrs(&event) {
+                                parsed.hyperlinks.push(link);
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -1307,10 +1403,8 @@ fn parse_sheet(
                             }
                         }
                         "hyperlink" => {
-                            if let (Some(reference), Some(rel)) =
-                                (attr(&event, "ref"), attr(&event, "id"))
-                            {
-                                parsed.hyperlinks.push((reference, rel));
+                            if let Some(link) = parse_hyperlink_attrs(&event) {
+                                parsed.hyperlinks.push(link);
                             }
                         }
                         "drawing" => parsed.drawing_rel = attr(&event, "id"),
@@ -1525,6 +1619,136 @@ fn parse_sheet(
 
     expand_shared_formulas(&mut parsed);
     Ok(parsed)
+}
+
+fn parse_hyperlink_attrs(event: &BytesStart<'_>) -> Option<SheetHyperlink> {
+    let reference = attr(event, "ref")?;
+    Some(SheetHyperlink {
+        reference,
+        rel_id: attr(event, "id"),
+        location: attr(event, "location"),
+        display: attr(event, "display"),
+    })
+}
+
+fn supported_hyperlink_target(target: &str) -> Option<String> {
+    let target = target.trim();
+    if target.starts_with("http://")
+        || target.starts_with("https://")
+        || target.starts_with("mailto:")
+    {
+        Some(target.to_string())
+    } else {
+        None
+    }
+}
+
+fn parse_hyperlink_range(reference: &str) -> Option<(u32, u32, u32, u32)> {
+    let reference = reference.trim();
+    let (start, end) = match reference.split_once(':') {
+        Some((start, end)) => (start, end),
+        None => (reference, reference),
+    };
+    let clean = |part: &str| parse_ref(&part.trim().replace('$', ""));
+    let (row_first, col_first) = clean(start)?;
+    let (row_last, col_last) = clean(end)?;
+    if row_last < row_first || col_last < col_first {
+        return None;
+    }
+    Some((row_first, col_first, row_last, col_last))
+}
+
+/// Resolve one sheet's hyperlink records into rows for content.md and
+/// metadata, and return the per-sheet metadata entries.
+fn resolve_sheet_hyperlinks(
+    sheet: &str,
+    links: &[SheetHyperlink],
+    cells: &[SheetCell],
+    relations: &HashMap<String, Relationship>,
+    rows: &mut Vec<HyperlinkRow>,
+    failures: &mut usize,
+) -> Vec<Value> {
+    let labels: HashMap<(u32, u32), String> = cells
+        .iter()
+        .map(|cell| ((cell.row, cell.col), cell.display.trim().to_string()))
+        .collect();
+    let mut sheet_json = Vec::new();
+    for link in links {
+        let rel_target = link
+            .rel_id
+            .as_deref()
+            .and_then(|id| relations.get(id))
+            .and_then(|rel| supported_hyperlink_target(&rel.target));
+        let target = match rel_target {
+            Some(target) => Some((target, false)),
+            None => link
+                .location
+                .as_deref()
+                .map(str::trim)
+                .map(|value| value.trim_start_matches('#').trim())
+                .filter(|value| !value.is_empty())
+                .map(|value| (value.to_string(), true)),
+        };
+        let Some((target, internal)) = target else {
+            *failures += 1;
+            continue;
+        };
+        let Some((row_first, col_first, row_last, col_last)) =
+            parse_hyperlink_range(&link.reference)
+        else {
+            *failures += 1;
+            continue;
+        };
+        let mut overflow = false;
+        for row in row_first..=row_last {
+            for col in col_first..=col_last {
+                if rows.len() >= MAX_XLSX_HYPERLINKS {
+                    overflow = true;
+                    break;
+                }
+                let cell = cell_ref(row, col);
+                let label = labels
+                    .get(&(row, col))
+                    .filter(|value| !value.is_empty())
+                    .cloned()
+                    .or_else(|| {
+                        link.display
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|value| !value.is_empty())
+                            .map(str::to_string)
+                    })
+                    .unwrap_or_default();
+                sheet_json.push(json!({"cell": cell, "target": target}));
+                rows.push(HyperlinkRow {
+                    sheet: sheet.to_string(),
+                    cell,
+                    target: target.clone(),
+                    internal,
+                    label,
+                });
+            }
+            if overflow {
+                break;
+            }
+        }
+        if overflow {
+            *failures += 1;
+        }
+    }
+    sheet_json
+}
+
+/// Keep a Markdown link target on one line and stop a stray `)` from ending it.
+fn escape_link_target(target: &str) -> String {
+    target
+        .replace(' ', "%20")
+        .replace('(', "%28")
+        .replace(')', "%29")
+}
+
+fn markdown_link_label(text: &str) -> String {
+    text.replace('[', "\\[").replace(']', "\\]")
 }
 
 fn update_cf_container(rule: &mut ConditionalRule, event: &BytesStart<'_>, name: &str) {

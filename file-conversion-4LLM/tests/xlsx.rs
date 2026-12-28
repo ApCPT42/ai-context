@@ -53,6 +53,14 @@ fn read_manifest(package: &Path) -> file_conversion_4llm::Manifest {
     serde_json::from_str(&text).unwrap()
 }
 
+fn real_fixture(name: &str) -> Vec<u8> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join(name);
+    fs::read(&path).unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()))
+}
+
 fn xlsx(parts: &[(&str, &[u8])]) -> Vec<u8> {
     let mut buffer = Cursor::new(Vec::new());
     {
@@ -360,6 +368,162 @@ fn xlsx_two_sheets_become_tables_and_formulas() {
     assert!(!codes.contains(&"DATA_VALIDATION_NOT_EXTRACTED"));
     assert!(outcome.package_dir.join("tables/Premium.csv").is_file());
     assert_eq!(fs::read(&source).unwrap(), bytes);
+}
+
+const LINKED_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<sheetData>
+<row r="1"><c r="A1" t="inlineStr"><is><t>Situs</t></is></c><c r="B1" t="inlineStr"><is><t>Kiri</t></is></c><c r="C1" t="inlineStr"><is><t>Kanan</t></is></c></row>
+<row r="2"><c r="A2" t="inlineStr"><is><t>Email</t></is></c></row>
+<row r="3"><c r="A3" t="inlineStr"><is><t>Internal</t></is></c></row>
+<row r="4"><c r="A4" t="inlineStr"><is><t>Rusak</t></is></c></row>
+<row r="5"><c r="A5" t="inlineStr"><is><t>Jenis</t></is></c></row>
+<row r="7"><c r="A7" t="inlineStr"><is><t>https://example.com/sama</t></is></c></row>
+</sheetData>
+<hyperlinks>
+<hyperlink ref="A1" r:id="rId1"/>
+<hyperlink ref="B1:C1" r:id="rId4"/>
+<hyperlink ref="A2" r:id="rId2"/>
+<hyperlink ref="A3" location="Data!A1"/>
+<hyperlink ref="A4" r:id="rIdMissing"/>
+<hyperlink ref="A5" r:id="rId3"/>
+<hyperlink ref="A7" r:id="rId5"/>
+</hyperlinks>
+</worksheet>"#;
+
+const LINKED_SHEET_RELS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/a (b)" TargetMode="External"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="mailto:halo@example.com" TargetMode="External"/>
+<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="ftp://example.com/file" TargetMode="External"/>
+<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/rentang" TargetMode="External"/>
+<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/sama" TargetMode="External"/>
+</Relationships>"#;
+
+fn linked_workbook() -> Vec<u8> {
+    let workbook = workbook_xml(
+        r#"<sheet name="Tautan" sheetId="1" r:id="rId1"/><sheet name="Data" sheetId="2" r:id="rId2"/>"#,
+    );
+    let rels = workbook_rels(2);
+    let data_sheet = r#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Isi data</t></is></c></row></sheetData>
+</worksheet>"#;
+    xlsx(&[
+        ("[Content_Types].xml", CONTENT_TYPES.as_bytes()),
+        ("xl/workbook.xml", workbook.as_bytes()),
+        ("xl/_rels/workbook.xml.rels", rels.as_bytes()),
+        ("xl/styles.xml", STYLES.as_bytes()),
+        ("xl/worksheets/sheet1.xml", LINKED_SHEET.as_bytes()),
+        ("xl/worksheets/_rels/sheet1.xml.rels", LINKED_SHEET_RELS.as_bytes()),
+        ("xl/worksheets/sheet2.xml", data_sheet.as_bytes()),
+    ])
+}
+
+#[test]
+fn xlsx_hyperlinks_are_written_to_markdown_and_metadata() {
+    let root = TempRoot::new("links");
+    let output = root.output();
+    let source = root.file("tautan.xlsx", &linked_workbook());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xlsx-links",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    let expected = "## Hyperlinks\n\n\
+- Tautan!A1: [Situs](https://example.com/a%20%28b%29)\n\
+- Tautan!B1: [Kiri](https://example.com/rentang)\n\
+- Tautan!C1: [Kanan](https://example.com/rentang)\n\
+- Tautan!A2: [Email](mailto:halo@example.com)\n\
+- Tautan!A3: [Internal](#Data!A1)\n\
+- Tautan!A7: <https://example.com/sama>\n";
+    assert_eq!(content, expected);
+
+    let links_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/hyperlinks.json")).unwrap();
+    let links: serde_json::Value = serde_json::from_str(&links_text).unwrap();
+    let entries = links["hyperlinks"].as_array().unwrap();
+    assert_eq!(entries.len(), 6);
+    assert_eq!(entries[4]["sheet"], "Tautan");
+    assert_eq!(entries[4]["cell"], "A3");
+    assert_eq!(entries[4]["target"], "Data!A1");
+
+    let workbook_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/workbook.json")).unwrap();
+    let workbook: serde_json::Value = serde_json::from_str(&workbook_text).unwrap();
+    assert_eq!(workbook["hyperlink_count"], 6);
+    assert_eq!(workbook["sheets"][0]["hyperlinks"][4]["target"], "Data!A1");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "HYPERLINKS_NOT_EXTRACTED"
+                && warning.message.contains("2 hyperlink record(s)")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+    assert!(manifest
+        .artifacts
+        .iter()
+        .any(|item| item.kind == "content" && item.path == "content.md"));
+    assert!(manifest.artifacts.iter().any(|item| {
+        item.kind == "hyperlinks" && item.path == "metadata/hyperlinks.json"
+    }));
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Hyperlinks: 6."), "{readme}");
+}
+
+#[test]
+fn real_xlsx_hyperlinks_are_written_to_markdown_and_metadata() {
+    let root = TempRoot::new("links-real");
+    let output = root.output();
+    let source = root.file("tautan.xlsx", &real_fixture("xlsx_links.xlsx"));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-xlsx-links-real",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    let expected = "## Hyperlinks\n\n\
+- Tautan!A1: [Situs Laporan](https://example.com/laporan)\n\
+- Tautan!A2: [Kirim Email](mailto:info@example.com)\n\
+- Tautan!A3: [Ke Data A1](#Data!A1)\n\
+- Tautan!B1: [Campuran](https://example.com/a%20b)\n\
+- Tautan!C1: [Sel gabungan](https://example.com/a%20b)\n";
+    assert_eq!(content, expected);
+
+    let links_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/hyperlinks.json")).unwrap();
+    let links: serde_json::Value = serde_json::from_str(&links_text).unwrap();
+    let entries = links["hyperlinks"].as_array().unwrap();
+    assert_eq!(entries.len(), 5);
+    assert_eq!(entries[2]["sheet"], "Tautan");
+    assert_eq!(entries[2]["cell"], "A3");
+    assert_eq!(entries[2]["target"], "Data!A1");
+
+    let workbook_text =
+        fs::read_to_string(outcome.package_dir.join("metadata/workbook.json")).unwrap();
+    let workbook: serde_json::Value = serde_json::from_str(&workbook_text).unwrap();
+    assert_eq!(workbook["hyperlink_count"], 5);
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "HYPERLINKS_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Hyperlinks: 5."), "{readme}");
 }
 
 const RICH_FORMATTING_SHEET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>

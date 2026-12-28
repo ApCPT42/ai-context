@@ -142,6 +142,16 @@ setiap paket.
   yang ditulis Excel untuk thread modern dilewati bila thread-nya berhasil
   diekstrak. Part threaded yang hilang atau tidak terhubung ke sheet tetap
   memberi peringatan `COMMENTS_NOT_EXTRACTED`.
+- Hyperlink sel dari elemen `hyperlinks` diekstrak ke `metadata/hyperlinks.json`
+  dan daftar `hyperlinks` per sheet di `metadata/workbook.json` dengan
+  `cell` dan `target`. Jumlah hyperlink ditulis di `hyperlink_count`. Hyperlink
+  juga ditulis ke `content.md` di bagian `## Hyperlinks` sebagai
+  `- Sheet!Cell: [teks sel](url)`; teks kosong atau sama dengan target ditulis
+  `- Sheet!Cell: <url>`. Hyperlink internal dari atribut `location` ditulis
+  `[teks](#Sheet!Cell)`. Rentang sel hyperlink diekspansi per sel, maksimal
+  5000 entri per workbook. URL `http`, `https`, dan `mailto` didukung. Record
+  yang rusak, relationship yang hilang, atau jenis tautan lain memberi
+  peringatan `HYPERLINKS_NOT_EXTRACTED`.
 - Conditional formatting diekstrak ke `metadata/conditional_formatting.json` dan
   `metadata/workbook.json` per sheet. Isinya jenis aturan, rentang, operator,
   formula, `cfvo`, warna, prioritas, dan gaya `dxfs` (huruf, isi sel, format
@@ -534,3 +544,9 @@ setiap paket.
   file DOCX nyata Word. Tautan yang gagal memberi peringatan
   `LINKS_NOT_EXTRACTED`. Sebelumnya hanya URL `http`/`https` yang diambil dan
   tautan gagal dibuang tanpa peringatan.
+- Hyperlink XLSX sekarang ditulis ke `content.md` bagian `## Hyperlinks` dan
+  ke `metadata/hyperlinks.json`, termasuk `mailto`, tautan internal dari
+  atribut `location`, dan rentang sel dari file XLSX nyata Excel. Tautan yang
+  gagal memberi peringatan `HYPERLINKS_NOT_EXTRACTED`. Sebelumnya hyperlink
+  hanya dicatat di `metadata/workbook.json` tanpa bagian Markdown, sedangkan
+  tautan internal dan tautan gagal diabaikan tanpa peringatan.
