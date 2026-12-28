@@ -813,6 +813,58 @@ Penutup\chatn{\*\annotation Tanpa penulis.}.\par
     );
 }
 
+#[test]
+fn rtf_annotation_date_is_written() {
+    let root = TempRoot::new("rtf-annotation-date");
+    let output = root.output();
+    let rtf = br#"{\rtf1\ansi
+Halo{\atnauthor Ana}\chatn{\*\annotation{\*\atndate 669835992}Perlu dicek.} dunia.\par
+}"#;
+    let source = root.file("berkomentar.rtf", rtf);
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-rtf-annotation-date",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("Halo[^c1] dunia."), "{content}");
+    assert!(
+        content.contains("## Comments\n\n[^c1]: Ana (2026-12-28T11:24:00): Perlu dicek."),
+        "{content}"
+    );
+}
+
+#[test]
+fn real_rtf_comment_dates_are_extracted() {
+    let root = TempRoot::new("real-rtf-comments");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("rtf_comments.rtf");
+    let source = root.file("komentar.rtf", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-rtf-comments",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(
+        content.contains("[^c1]: Ana (2026-12-28T11:24:00): Perlu dicek ulang"),
+        "{content}"
+    );
+    assert!(
+        content.contains("[^c2]: Budi (2026-12-28T11:24:00): Komentar kedua"),
+        "{content}"
+    );
+}
+
 fn real_png() -> Vec<u8> {
     let mut out = Vec::new();
     {
@@ -1349,11 +1401,12 @@ fn odt_extracts_annotations_into_markdown() {
   xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
   xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
   xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
-  xmlns:dc="http://purl.org/dc/elements/1.1/">
+  xmlns:dc="http://purl.org/dc/elements/1.1/"
+  xmlns:loext="urn:org:documentfoundation:names:experimental:office:xmlns:loext:1.0">
 <office:body><office:text>
   <text:p>Halo <text:span>dunia<office:annotation office:name="c1"><dc:creator>Ana</dc:creator><dc:date>2026-12-16T08:00:00</dc:date><text:p>Perlu <text:span>dicek</text:span>.</text:p><text:p>Baris dua.</text:p></office:annotation></text:span> dan <office:annotation office:name="c2"><dc:creator>Budi</dc:creator><text:p>Komentar kedua</text:p><text:list><text:list-item><text:p>Butir satu</text:p></text:list-item><text:list-item><text:p>Butir dua</text:p></text:list-item></text:list></office:annotation>selesai.</text:p>
   <text:p>Teks <office:annotation office:name="c3"><text:p>Komentar rentang</text:p></office:annotation>dianotasi<office:annotation-end office:name="c3"/> selesai.</text:p>
-  <table:table><table:table-row><table:table-cell><office:annotation office:name="c4"><dc:creator>Citra</dc:creator><text:p>Komentar sel</text:p></office:annotation><text:p>Nilai sel</text:p></table:table-cell></table:table-row></table:table>
+  <table:table><table:table-row><table:table-cell><office:annotation office:name="c4" loext:resolved="true"><dc:creator>Citra</dc:creator><text:p>Komentar sel</text:p></office:annotation><text:p>Nilai sel</text:p></table:table-cell></table:table-row></table:table>
 </office:text></office:body>
 </office:document-content>"#;
     let bytes = package_bytes(&[
@@ -1375,7 +1428,7 @@ fn odt_extracts_annotations_into_markdown() {
     let markdown = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
     assert_eq!(
         markdown,
-        "Halo dunia[^c1] dan [^c2]selesai.\n\nTeks [^c3]dianotasi selesai.\n\n| [^c4] Nilai sel |\n| --- |\n\n## Comments\n\n[^c1]: Ana: Perlu dicek. Baris dua.\n\n[^c2]: Budi: Komentar kedua Butir satu Butir dua\n\n[^c3]: Komentar rentang\n\n[^c4]: Citra: Komentar sel\n"
+        "Halo dunia[^c1] dan [^c2]selesai.\n\nTeks [^c3]dianotasi selesai.\n\n| [^c4] Nilai sel |\n| --- |\n\n## Comments\n\n[^c1]: Ana (2026-12-16T08:00:00): Perlu dicek. Baris dua.\n\n[^c2]: Budi: Komentar kedua Butir satu Butir dua\n\n[^c3]: Komentar rentang\n\n[^c4]: Citra [resolved]: Komentar sel\n"
     );
     let manifest = read_manifest(&outcome.package_dir);
     assert_eq!(manifest.status, Status::Success);
@@ -1384,6 +1437,34 @@ fn odt_extracts_annotations_into_markdown() {
             .warnings
             .iter()
             .all(|warning| warning.code != "ANNOTATIONS_NOT_EXTRACTED")
+    );
+}
+
+#[test]
+fn real_odt_comment_dates_are_extracted() {
+    let root = TempRoot::new("real-odt-comments");
+    let output = root.output();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("odt_comments.odt");
+    let source = root.file("komentar.odt", &fs::read(fixture).unwrap());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-odt-comments",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(
+        content.contains("[^c1]: Ana (2026-12-28T11:24:00): Perlu dicek ulang"),
+        "{content}"
+    );
+    assert!(
+        content.contains("[^c2]: Budi (2026-12-28T11:24:00): Komentar kedua"),
+        "{content}"
     );
 }
 

@@ -962,10 +962,19 @@ impl Renderer {
             .child("creator")
             .map(|creator| collapse_whitespace(&creator.text()))
             .filter(|author| !author.is_empty());
-        let body = match author {
-            Some(author) => format!("{author}: {text}"),
-            None => text,
-        };
+        let date = annotation
+            .child("date")
+            .map(|date| collapse_whitespace(&date.text()))
+            .filter(|date| !date.is_empty());
+        let resolved = annotation
+            .attr("resolved")
+            .is_some_and(|value| value.eq_ignore_ascii_case("true") || value == "1");
+        let body = format_comment(
+            author.as_deref(),
+            resolved,
+            date.as_deref(),
+            &text,
+        );
         self.comments.push(body);
         Ok(format!("[^c{}]", self.comments.len()))
     }
@@ -1311,6 +1320,38 @@ fn odf_cell_text(cell: &Element) -> String {
         }
     }
     String::new()
+}
+
+/// Write one comment body: author, resolved marker, date, then text.
+fn format_comment(
+    author: Option<&str>,
+    resolved: bool,
+    date: Option<&str>,
+    text: &str,
+) -> String {
+    let mut head = String::new();
+    if let Some(author) = author.filter(|value| !value.is_empty()) {
+        head.push_str(author);
+    }
+    if resolved {
+        if !head.is_empty() {
+            head.push(' ');
+        }
+        head.push_str("[resolved]");
+    }
+    if let Some(date) = date.filter(|value| !value.is_empty()) {
+        if !head.is_empty() {
+            head.push(' ');
+        }
+        head.push('(');
+        head.push_str(date);
+        head.push(')');
+    }
+    if head.is_empty() {
+        text.to_string()
+    } else {
+        format!("{head}: {text}")
+    }
 }
 
 fn collapse_whitespace(value: &str) -> String {

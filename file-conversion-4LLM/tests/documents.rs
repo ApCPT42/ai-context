@@ -154,6 +154,24 @@ fn docx_with_comments() -> Vec<u8> {
     ])
 }
 
+fn docx_with_resolved_comment() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body><w:p><w:r><w:t xml:space="preserve">Halo </w:t></w:r><w:commentRangeStart w:id="5"/><w:r><w:t>dunia</w:t></w:r><w:commentRangeEnd w:id="5"/><w:r><w:commentReference w:id="5"/></w:r></w:p></w:body>
+</w:document>"#;
+    let comments = r#"<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">
+<w:comment w:id="5" w:author="Ana" w:date="2026-12-15T09:00:00Z"><w:p w14:paraId="1A2B3C4D"><w:r><w:t>Sudah beres</w:t></w:r></w:p></w:comment>
+</w:comments>"#;
+    let extended = r#"<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml">
+<w15:commentEx w15:paraId="1a2b3c4d" w15:done="1"/>
+</w15:commentsEx>"#;
+
+    package_bytes(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/comments.xml", comments.as_bytes()),
+        ("word/commentsExtended.xml", extended.as_bytes()),
+    ])
+}
+
 fn docx_with_unreferenced_comment() -> Vec<u8> {
     let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
 <w:body><w:p><w:r><w:t>Halo</w:t></w:r></w:p></w:body>
@@ -1367,7 +1385,7 @@ fn docx_comments_are_extracted_into_markdown() {
     let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
     assert!(content.contains("Halo dunia[^c1]"), "{content}");
     assert!(
-        content.contains("## Comments\n\n[^c1]: Ana: Perlu dicek"),
+        content.contains("## Comments\n\n[^c1]: Ana (2026-12-15T09:00:00Z): Perlu dicek"),
         "{content}"
     );
 
@@ -1381,6 +1399,51 @@ fn docx_comments_are_extracted_into_markdown() {
         "{:?}",
         manifest.warnings
     );
+}
+
+#[test]
+fn docx_resolved_comment_status_is_written() {
+    let root = TempRoot::new("docx-resolved-comment");
+    let output = root.output();
+    let source = root.file("berkomentar.docx", &docx_with_resolved_comment());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-resolved-comment",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(
+        content.contains("## Comments\n\n[^c1]: Ana [resolved] (2026-12-15T09:00:00Z): Sudah beres"),
+        "{content}"
+    );
+}
+
+#[test]
+fn real_docx_comment_dates_are_extracted() {
+    let root = TempRoot::new("real-docx-comments");
+    let output = root.output();
+    let source = root.file("berkomentar.docx", &real_fixture("docx_comments.docx"));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-docx-comments",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(
+        content.contains("[^c1]: Ana (2026-12-28T11:24:00Z): Perlu dicek ulang"),
+        "{content}"
+    );
+    assert!(
+        content.contains("[^c2]: Budi (2026-12-28T11:24:00Z): Komentar kedua"),
+        "{content}"
+    );
+    assert!(!content.contains("Page:"), "{content}");
 }
 
 #[test]

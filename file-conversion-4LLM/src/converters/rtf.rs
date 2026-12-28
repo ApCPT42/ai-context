@@ -590,6 +590,7 @@ struct Parser<'a> {
     endnotes: Vec<String>,
     comments: Vec<String>,
     pending_author: Option<String>,
+    pending_date: Option<String>,
     capture: Option<Capture>,
     field: Option<FieldState>,
     pending_target: Option<FieldTarget>,
@@ -661,6 +662,7 @@ impl<'a> Parser<'a> {
             endnotes: Vec::new(),
             comments: Vec::new(),
             pending_author: None,
+            pending_date: None,
             capture: None,
             field: None,
             pending_target: None,
@@ -980,6 +982,7 @@ impl<'a> Parser<'a> {
                     "footnote"
                         | "annotation"
                         | "atnauthor"
+                        | "atndate"
                         | "listtext"
                         | "pntext"
                         | "listtable"
@@ -1161,7 +1164,13 @@ impl<'a> Parser<'a> {
             "listoverridetable" => self.begin_list_def(ListDefMode::Overrides),
             "annotation" => self.begin_capture(CaptureKind::Annotation),
             "atnauthor" => self.begin_capture(CaptureKind::AnnotationAuthor),
-            "atnid" | "atndate" | "atnref" | "atnparent" | "atntime" | "atnicn" => {
+            "atndate" => {
+                if let Some(date) = self.read_dttm(param) {
+                    self.pending_date = Some(date);
+                }
+                self.mark_group_skipped();
+            }
+            "atnid" | "atnref" | "atnparent" | "atntime" | "atnicn" => {
                 self.mark_group_skipped()
             }
             "header" | "headerl" | "headerr" | "headerf" => {
@@ -1272,6 +1281,26 @@ impl<'a> Parser<'a> {
         });
     }
 
+    /// Read the DTTM value of `\atndate`. Word writes it after a space as
+    /// text (for example `{\*\atndate 669835992}`); other writers attach it
+    /// as the control word parameter.
+    fn read_dttm(&mut self, param: Option<i32>) -> Option<String> {
+        if let Some(value) = param {
+            return decode_dttm(value);
+        }
+        let start = self.index;
+        let mut end = start;
+        while end < self.input.len() && self.input[end].is_ascii_digit() {
+            end += 1;
+        }
+        if end == start {
+            return None;
+        }
+        let digits = std::str::from_utf8(&self.input[start..end]).ok()?;
+        self.index = end;
+        digits.parse::<i32>().ok().and_then(decode_dttm)
+    }
+
     fn capture_word(&mut self, word: &str, param: Option<i32>) {
         match word {
             "par" | "sect" | "page" | "row" => self.end_paragraph(),
@@ -1289,11 +1318,16 @@ impl<'a> Parser<'a> {
             }
             "chftn" | "chatn" => {}
             "bin" => self.skip_binary(param),
+            "atndate" => {
+                if let Some(date) = self.read_dttm(param) {
+                    self.pending_date = Some(date);
+                }
+                self.mark_group_skipped();
+            }
             "footnote"
             | "annotation"
             | "atnid"
             | "atnauthor"
-            | "atndate"
             | "atnref"
             | "atnparent"
             | "atntime"
@@ -1341,13 +1375,27 @@ impl<'a> Parser<'a> {
             }
             CaptureKind::Annotation => {
                 let author = self.pending_author.take().filter(|value| !value.is_empty());
+                let date = self.pending_date.take();
                 if text.is_empty() {
                     self.annotations_failed += 1;
                     return;
                 }
-                let body = match author {
-                    Some(author) => format!("{author}: {text}"),
-                    None => text,
+                let mut head = String::new();
+                if let Some(author) = author {
+                    head.push_str(&author);
+                }
+                if let Some(date) = date {
+                    if !head.is_empty() {
+                        head.push(' ');
+                    }
+                    head.push('(');
+                    head.push_str(&date);
+                    head.push(')');
+                }
+                let body = if head.is_empty() {
+                    text
+                } else {
+                    format!("{head}: {text}")
                 };
                 self.comments.push(body);
                 let marker = format!("[^c{}]", self.comments.len());
@@ -1950,6 +1998,27 @@ fn is_skipped_destination(word: &str) -> bool {
             | "pntxta"
             | "pntxtb"
     )
+}
+
+/// Decode an RTF DTTM value (date and time packed in 32 bits) to ISO 8601.
+fn decode_dttm(value: i32) -> Option<String> {
+    let bits = value as u32;
+    let minute = bits & 0x3F;
+    let hour = (bits >> 6) & 0x1F;
+    let day = (bits >> 11) & 0x1F;
+    let month = (bits >> 16) & 0x0F;
+    let year = 1900 + ((bits >> 20) & 0x1FF);
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || year > 9999
+    {
+        return None;
+    }
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:00"
+    ))
 }
 
 fn collapse_whitespace(value: &str) -> String {

@@ -1607,10 +1607,92 @@ fn note_lines(renderer: &Renderer, footnote: bool) -> Vec<String> {
 
 struct Comment {
     author: Option<String>,
+    date: Option<String>,
+    resolved: bool,
     text: String,
 }
 
-/// Read comment text and author by id from `word/comments.xml`.
+/// Write one comment body: author, resolved marker, date, then text.
+fn format_comment(
+    author: Option<&str>,
+    resolved: bool,
+    date: Option<&str>,
+    text: &str,
+) -> String {
+    let mut head = String::new();
+    if let Some(author) = author.filter(|value| !value.is_empty()) {
+        head.push_str(author);
+    }
+    if resolved {
+        if !head.is_empty() {
+            head.push(' ');
+        }
+        head.push_str("[resolved]");
+    }
+    if let Some(date) = date.filter(|value| !value.is_empty()) {
+        if !head.is_empty() {
+            head.push(' ');
+        }
+        head.push('(');
+        head.push_str(date);
+        head.push(')');
+    }
+    if head.is_empty() {
+        text.to_string()
+    } else {
+        format!("{head}: {text}")
+    }
+}
+
+/// Collect paragraph text while skipping field instruction runs.
+fn comment_paragraph_text(element: &Element, out: &mut String) {
+    for node in &element.children {
+        match node {
+            Node::Text(text) => out.push_str(text),
+            Node::Element(child) => match child.name.as_str() {
+                "instrText" | "delInstrText" | "fldChar" => {}
+                _ => comment_paragraph_text(child, out),
+            },
+        }
+    }
+}
+
+/// Read resolved status by paragraph id from `word/commentsExtended.xml`.
+fn read_comment_resolved(
+    zip: &mut ZipArchive<Cursor<&[u8]>>,
+) -> Result<HashMap<String, bool>, ConvertError> {
+    let Some(xml) = ooxml::part_text(zip, "word/commentsExtended.xml")
+        .map_err(|error| invalid(&error))?
+    else {
+        return Ok(HashMap::new());
+    };
+    let root = xmltree::parse(&xml).map_err(|error| {
+        invalid(&format!(
+            "word/commentsExtended.xml is not valid XML: {error}"
+        ))
+    })?;
+    let Some(entries) = root.child("commentsEx") else {
+        return Ok(HashMap::new());
+    };
+    let mut result = HashMap::new();
+    for entry in entries.children_named("commentEx") {
+        let Some(para_id) = entry.attr("paraId") else {
+            continue;
+        };
+        let done = matches!(
+            entry
+                .attr("done")
+                .map(|value| value.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("1" | "true" | "on")
+        );
+        result.insert(para_id.to_ascii_lowercase(), done);
+    }
+    Ok(result)
+}
+
+/// Read comment text, author, date, and resolved status by id from
+/// `word/comments.xml` and `word/commentsExtended.xml`.
 fn read_comments(
     zip: &mut ZipArchive<Cursor<&[u8]>>,
 ) -> Result<HashMap<String, Comment>, ConvertError> {
@@ -1623,6 +1705,7 @@ fn read_comments(
     let Some(comments) = root.child("comments") else {
         return Ok(HashMap::new());
     };
+    let resolved = read_comment_resolved(zip)?;
 
     let mut result = HashMap::new();
     for comment in comments.children_named("comment") {
@@ -1630,14 +1713,22 @@ fn read_comments(
             continue;
         };
         let mut paragraphs = Vec::new();
+        let mut last_para_id: Option<String> = None;
         for paragraph in comment.children_named("p") {
-            let text = collapse_whitespace(&paragraph.text());
+            if let Some(para_id) = paragraph.attr("paraId") {
+                last_para_id = Some(para_id.to_ascii_lowercase());
+            }
+            let mut raw = String::new();
+            comment_paragraph_text(paragraph, &mut raw);
+            let text = collapse_whitespace(&raw);
             if !text.is_empty() {
                 paragraphs.push(text);
             }
         }
         let text = if paragraphs.is_empty() {
-            collapse_whitespace(&comment.text())
+            let mut raw = String::new();
+            comment_paragraph_text(comment, &mut raw);
+            collapse_whitespace(&raw)
         } else {
             paragraphs.join(" ")
         };
@@ -1648,10 +1739,21 @@ fn read_comments(
             .attr("author")
             .map(collapse_whitespace)
             .filter(|value| !value.is_empty());
+        let date = comment
+            .attr("date")
+            .map(collapse_whitespace)
+            .filter(|value| !value.is_empty());
+        let is_resolved = last_para_id
+            .as_deref()
+            .and_then(|id| resolved.get(id))
+            .copied()
+            .unwrap_or(false);
         result.insert(
             id.to_string(),
             Comment {
                 author,
+                date,
+                resolved: is_resolved,
                 text,
             },
         );
@@ -1670,10 +1772,12 @@ fn comment_lines(renderer: &Renderer) -> Vec<String> {
         let Some(comment) = renderer.comments.get(id) else {
             continue;
         };
-        let body = match &comment.author {
-            Some(author) => format!("{author}: {}", comment.text),
-            None => comment.text.clone(),
-        };
+        let body = format_comment(
+            comment.author.as_deref(),
+            comment.resolved,
+            comment.date.as_deref(),
+            &comment.text,
+        );
         lines.push(format!("[^c{number}]: {body}"));
     }
     lines

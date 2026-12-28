@@ -39,8 +39,11 @@ setiap paket.
   dan diberi peringatan `NOTES_NOT_EXTRACTED`.
 - Komentar diekstrak ke bagian `## Comments`. Setiap komentar memakai penanda
   `[^c1]`, `[^c2]`, dan seterusnya pada teks, dengan baris
-  `[^c1]: Nama: isi` di bagian akhir. Komentar tanpa rujukan di teks tidak
-  diekstrak dan diberi peringatan `COMMENTS_NOT_EXTRACTED`.
+  `[^c1]: Nama: isi` di bagian akhir. Tanggal dari atribut `w:date` ditulis
+  `[^c1]: Nama (tanggal): isi`. Status selesai dari `word/commentsExtended.xml`
+  ditulis `[resolved]` setelah nama, contoh `[^c1]: Nama [resolved] (tanggal): isi`.
+  Instruksi field di dalam komentar tidak ikut ditulis. Komentar tanpa rujukan di
+  teks tidak diekstrak dan diberi peringatan `COMMENTS_NOT_EXTRACTED`.
 - Tabel bersarang ditulis sebagai teks di dalam sel induk. Baris dipisah
   `<br>` dan sel dipisah `\|` (pipe yang di-escape). Struktur tabel bersarang
   tidak dipertahankan. Peringatan: `NESTED_TABLE_FLATTENED`.
@@ -280,12 +283,13 @@ setiap paket.
   bila ada, atau dibuat dari `\pnlvlblt`/`\pnlvlbody`, `\pnstart`, dan format
   angka (`\pndec`, `\pnucrm`, `\pnlcrm`, `\pnucltr`, `\pnlcltr`). Grup `\pn`
   yang tidak dikenali tetap memberi peringatan `LIST_NUMBERING_NOT_EXTRACTED`.
-- Komentar/annotasi diekstrak ke bagian `## Comments` dengan penanda `[^c1]`,
+-   Komentar/annotasi diekstrak ke bagian `## Comments` dengan penanda `[^c1]`,
   `[^c2]`, dan seterusnya pada teks, serta baris `[^c1]: Nama: isi` di bagian
   akhir. Isi beberapa paragraf digabung menjadi satu baris. Nama penulis
   diambil dari `atnauthor`; tanpa nama, baris hanya berisi isi komentar.
-  Tanggal dan referensi belum ditulis. Anotasi kosong atau rusak tetap memberi
-  peringatan `NOTES_NOT_EXTRACTED`.
+  Tanggal dari `\atndate` (format DTTM) ditulis `[^c1]: Nama (tanggal): isi`.
+  Referensi komentar (`atnref`) belum ditulis. Anotasi kosong atau rusak tetap
+  memberi peringatan `NOTES_NOT_EXTRACTED`.
 - Tabel diekstrak sebagai tabel Markdown. Sel gabungan ditulis sebagai sel
   terpisah dan diberi peringatan `MERGED_CELLS_FLATTENED`.
 - Header dan footer dari `header*`/`footer*` diekstrak ke bagian `## Header`
@@ -314,7 +318,9 @@ setiap paket.
   di bagian akhir. Isi beberapa paragraf dan daftar dalam anotasi digabung
   menjadi satu baris. Nama penulis diambil dari `dc:creator`; tanpa nama, baris
   hanya berisi isi komentar. Balasan thread ditulis sebagai komentar terpisah.
-  Tanggal dan status selesai belum ditulis.
+  Tanggal dari `dc:date` ditulis `[^c1]: Nama (tanggal): isi`. Status selesai
+  dari `loext:resolved="true"` ditulis `[resolved]` setelah nama, contoh
+  `[^c1]: Nama [resolved] (tanggal): isi`.
 - Gambar diekstrak ke `images/`; tabel menjadi tabel Markdown. Baris di dalam
   `table:table-header-rows`, `table:table-rows`, dan `table:table-footer-rows`
   ikut diekstrak sesuai urutannya, termasuk baris judul berulang dari
@@ -560,3 +566,9 @@ setiap paket.
   termasuk dari file PPTX nyata PowerPoint. Tautan yang gagal memberi
   peringatan `LINKS_NOT_EXTRACTED`. Sebelumnya catatan hanya diambil sebagai
   teks polos tanpa tautan.
+- Komentar DOCX, ODT, dan RTF sekarang menulis tanggal dan status selesai,
+  misalnya `[^c1]: Ana (2026-12-28T11:24:00Z): isi` dan
+  `[^c1]: Ana [resolved] (2026-12-28T11:24:00Z): isi`, termasuk dari file DOCX
+  dan RTF nyata Word serta ODT nyata LibreOffice. Instruksi field di komentar
+  DOCX nyata juga tidak lagi ikut masuk. Sebelumnya tanggal dan status selesai
+  dibuang.
