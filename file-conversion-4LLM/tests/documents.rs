@@ -303,6 +303,34 @@ fn docx_with_adjacent_bold_and_italic_runs() -> Vec<u8> {
     package_bytes(&[("word/document.xml", document.as_bytes())])
 }
 
+fn docx_with_links() -> Vec<u8> {
+    let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<w:body>
+  <w:p><w:bookmarkStart w:id="1" w:name="Bagian1"/><w:r><w:t>Bagian satu</w:t></w:r><w:bookmarkEnd w:id="1"/></w:p>
+  <w:p><w:r><w:t xml:space="preserve">Kunjungi </w:t></w:r><w:hyperlink r:id="rId1"><w:r><w:rPr><w:b/></w:rPr><w:t>Situs</w:t></w:r></w:hyperlink><w:r><w:t xml:space="preserve"> biasa</w:t></w:r></w:p>
+  <w:p><w:hyperlink r:id="rId2"><w:r><w:t>Email</w:t></w:r></w:hyperlink></w:p>
+  <w:p><w:hyperlink w:anchor="Bagian1"><w:r><w:t>Ke bagian</w:t></w:r></w:hyperlink></w:p>
+  <w:p><w:hyperlink w:anchor="Hilang"><w:r><w:t>Tautan hilang</w:t></w:r></w:hyperlink></w:p>
+  <w:p><w:hyperlink r:id="rId3"><w:r><w:t>FTP</w:t></w:r></w:hyperlink></w:p>
+  <w:p><w:fldSimple w:instr=' HYPERLINK "https://example.com/field" '><w:r><w:rPr><w:b/></w:rPr><w:t>Field</w:t></w:r></w:fldSimple></w:p>
+  <w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> HYPERLINK "https://example.com/complex" \o "tip" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>Kompleks</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+  <w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> HYPERLINK \l "Bagian1" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Ke bookmark</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+  <w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> HYPERLINK "ftp://example.com/file" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Field rusak</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+  <w:p><w:r><w:t xml:space="preserve">Halaman </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+</w:body>
+</w:document>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/a (b)" TargetMode="External"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="mailto:halo@example.com" TargetMode="External"/>
+<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="ftp://example.com/file" TargetMode="External"/>
+</Relationships>"#;
+
+    package_bytes(&[
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", rels.as_bytes()),
+    ])
+}
+
 fn docx_with_header_footer() -> Vec<u8> {
     let document = r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <w:body>
@@ -1339,6 +1367,46 @@ fn real_docx_ordered_list_formats_are_kept() {
 }
 
 #[test]
+fn real_docx_hyperlinks_are_extracted() {
+    let root = TempRoot::new("docx-links-real");
+    let output = root.output();
+    let source = root.file("tautan.docx", &real_fixture("docx_links.docx"));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-links-real",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(
+        content.contains("Kunjungi [Situs Laporan](https://example.com/laporan)"),
+        "{content}"
+    );
+    assert!(
+        content.contains("Email: [Kirim Email](mailto:info@example.com)"),
+        "{content}"
+    );
+    assert!(content.contains("Ke [Ke Tujuan](#Tujuan)"), "{content}");
+    assert!(
+        content.contains("Field: [Tautan Field](https://example.com/field)"),
+        "{content}"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "LINKS_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Hyperlinks extracted: 4."), "{readme}");
+}
+
+#[test]
 fn docx_merged_cell_keeps_the_next_columns() {
     let root = TempRoot::new("docx-gridspan");
     let output = root.output();
@@ -1414,6 +1482,55 @@ fn docx_emphasis_markers_do_not_touch() {
 
     let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
     assert!(content.contains("**Tebal** *dan miring*"), "{content}");
+}
+
+#[test]
+fn docx_hyperlinks_are_extracted() {
+    let root = TempRoot::new("docx-links");
+    let output = root.output();
+    let source = root.file("tautan.docx", &docx_with_links());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-docx-links",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(
+        content.contains("Kunjungi [**Situs**](https://example.com/a%20%28b%29) biasa"),
+        "{content}"
+    );
+    assert!(content.contains("[Email](mailto:halo@example.com)"), "{content}");
+    assert!(content.contains("[Ke bagian](#Bagian1)"), "{content}");
+    assert!(content.contains("Tautan hilang"), "{content}");
+    assert!(!content.contains("#Hilang"), "{content}");
+    assert!(content.contains("[**Field**](https://example.com/field)"), "{content}");
+    assert!(
+        content.contains("[**Kompleks**](https://example.com/complex)"),
+        "{content}"
+    );
+    assert!(content.contains("[Ke bookmark](#Bagian1)"), "{content}");
+    assert!(content.contains("Field rusak"), "{content}");
+    assert!(!content.contains("ftp://"), "{content}");
+    assert!(content.contains("FTP"), "{content}");
+    assert!(content.contains("Halaman 2"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "LINKS_NOT_EXTRACTED"
+                && warning.message.contains("3 hyperlink(s)")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(
+        readme.contains("Hyperlinks extracted: 6."),
+        "{readme}"
+    );
 }
 
 #[test]

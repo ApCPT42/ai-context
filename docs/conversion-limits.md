@@ -70,6 +70,13 @@ setiap paket.
   tidak ditulis; hanya hasil tampilannya. Part header/footer yang hilang atau
   rusak memberi peringatan `HEADERS_FOOTERS_NOT_EXTRACTED`.
 - Gambar disalin ke `images/`. Teks alternatif dipakai bila ada.
+- Hyperlink dari `w:hyperlink` dan field `HYPERLINK` (`w:fldSimple` maupun field
+  kompleks) ditulis `[teks](url)` untuk URL `http`, `https`, dan `mailto`, serta
+  `[teks](#bookmark)` untuk tautan internal ke bookmark yang ada di dokumen.
+  Label berformat tebal/miring ikut dipertahankan. Field lain (misalnya `PAGE`)
+  hanya menulis hasil teksnya. Tautan ke tujuan yang tidak didukung atau
+  bookmark yang tidak ditemukan tetap menulis teksnya tanpa tautan dan memberi
+  peringatan `LINKS_NOT_EXTRACTED`. Jumlah hyperlink ditulis di ringkasan.
 
 ## Batas PDF
 
@@ -522,3 +529,8 @@ setiap paket.
   `metadata/workbook.json`, termasuk URL, `mailto`, tautan internal, dan
   rentang sel dari file XLS nyata Excel. Sebelumnya target hyperlink dibuang
   tanpa peringatan.
+- Hyperlink DOCX sekarang diekstrak dari `w:hyperlink` dan field `HYPERLINK`
+  untuk URL eksternal, `mailto`, dan tautan internal ke bookmark, termasuk dari
+  file DOCX nyata Word. Tautan yang gagal memberi peringatan
+  `LINKS_NOT_EXTRACTED`. Sebelumnya hanya URL `http`/`https` yang diambil dan
+  tautan gagal dibuang tanpa peringatan.

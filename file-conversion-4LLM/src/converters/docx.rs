@@ -46,6 +46,8 @@ pub(crate) fn convert_at_depth(
     let footnotes = read_notes(&mut zip, "word/footnotes.xml", "footnotes", "footnote")?;
     let endnotes = read_notes(&mut zip, "word/endnotes.xml", "endnotes", "endnote")?;
     let comments = read_comments(&mut zip)?;
+    let mut bookmarks = HashSet::new();
+    collect_bookmarks(body, &mut bookmarks);
 
     let mut renderer = Renderer {
         styles,
@@ -54,6 +56,9 @@ pub(crate) fn convert_at_depth(
         list_counters: HashMap::new(),
         non_decimal_lists: 0,
         rels,
+        bookmarks,
+        links_extracted: 0,
+        links_failed: 0,
         footnotes,
         endnotes,
         note_numbers: HashMap::new(),
@@ -211,6 +216,15 @@ pub(crate) fn convert_at_depth(
             ),
         ));
     }
+    if renderer.links_failed > 0 {
+        warnings.push(warning(
+            "LINKS_NOT_EXTRACTED",
+            &format!(
+                "{} hyperlink(s) could not be resolved; their text is kept.",
+                renderer.links_failed
+            ),
+        ));
+    }
     if macro_present {
         warnings.push(warning(
             "MACROS_IGNORED",
@@ -352,6 +366,12 @@ pub(crate) fn convert_at_depth(
             "Headers extracted: {headers_extracted}, footers extracted: {footers_extracted}."
         ));
     }
+    if renderer.links_extracted > 0 {
+        summary.push(format!(
+            "Hyperlinks extracted: {}.",
+            renderer.links_extracted
+        ));
+    }
     if let Some(line) = embedded_summary {
         summary.push(line);
     }
@@ -372,6 +392,9 @@ struct Renderer {
     list_counters: HashMap<String, Vec<Option<usize>>>,
     non_decimal_lists: usize,
     rels: HashMap<String, ooxml::Relationship>,
+    bookmarks: HashSet<String>,
+    links_extracted: usize,
+    links_failed: usize,
     footnotes: HashMap<String, String>,
     endnotes: HashMap<String, String>,
     note_numbers: HashMap<(bool, String), usize>,
@@ -664,13 +687,170 @@ impl Renderer {
         container: &Element,
     ) -> Result<String, ConvertError> {
         let mut out = String::new();
+        let mut fields: Vec<ComplexField> = Vec::new();
         for node in &container.children {
             match node {
-                Node::Text(text) => out.push_str(text),
-                Node::Element(element) => self.inline_element(zip, element, &mut out)?,
+                Node::Text(text) => append_field_text(&mut out, &mut fields, text),
+                Node::Element(element) => {
+                    if element.name == "r" && run_has_field_marker(element) {
+                        self.field_run(zip, element, &mut out, &mut fields)?;
+                        continue;
+                    }
+                    if element.name == "instrText" {
+                        if let Some(field) = fields.last_mut()
+                            && matches!(field.phase, FieldPhase::Instruction)
+                        {
+                            field.instruction.push_str(&element.text());
+                        }
+                        continue;
+                    }
+                    if fields
+                        .last()
+                        .is_some_and(|field| matches!(field.phase, FieldPhase::Instruction))
+                    {
+                        continue;
+                    }
+                    if fields
+                        .last()
+                        .is_some_and(|field| matches!(field.phase, FieldPhase::Result { .. }))
+                    {
+                        let mut rendered = String::new();
+                        self.inline_element(zip, element, &mut rendered)?;
+                        if let Some(field) = fields.last_mut()
+                            && let FieldPhase::Result { content } = &mut field.phase
+                        {
+                            content.push_str(&rendered);
+                        }
+                        continue;
+                    }
+                    self.inline_element(zip, element, &mut out)?;
+                }
+            }
+        }
+        // An unterminated field keeps its visible text.
+        while let Some(field) = fields.pop() {
+            if let FieldPhase::Result { content } = field.phase {
+                append_field_text(&mut out, &mut fields, &content);
             }
         }
         Ok(out)
+    }
+
+    /// Handle one run that contains complex field markers. Runs without
+    /// markers are rendered by the normal path.
+    fn field_run(
+        &mut self,
+        zip: &mut ZipArchive<Cursor<&[u8]>>,
+        run: &Element,
+        out: &mut String,
+        fields: &mut Vec<ComplexField>,
+    ) -> Result<(), ConvertError> {
+        for node in &run.children {
+            let Node::Element(element) = node else {
+                continue;
+            };
+            match element.name.as_str() {
+                "fldChar" => match element.attr("fldCharType") {
+                    Some("begin") => fields.push(ComplexField {
+                        instruction: String::new(),
+                        phase: FieldPhase::Instruction,
+                    }),
+                    Some("separate") => {
+                        if let Some(field) = fields.last_mut()
+                            && matches!(field.phase, FieldPhase::Instruction)
+                        {
+                            field.phase = FieldPhase::Result {
+                                content: String::new(),
+                            };
+                        }
+                    }
+                    Some("end") => {
+                        if let Some(field) = fields.pop()
+                            && let FieldPhase::Result { content } = field.phase
+                        {
+                            let rendered = self.finish_field(&field.instruction, content);
+                            append_field_text(out, fields, &rendered);
+                        }
+                    }
+                    _ => {}
+                },
+                "instrText" => {
+                    if let Some(field) = fields.last_mut()
+                        && matches!(field.phase, FieldPhase::Instruction)
+                    {
+                        field.instruction.push_str(&element.text());
+                    }
+                }
+                "delInstrText" | "rPr" => {}
+                _ => {
+                    if fields
+                        .last()
+                        .is_some_and(|field| matches!(field.phase, FieldPhase::Result { .. }))
+                    {
+                        let mut rendered = String::new();
+                        self.inline_element(zip, element, &mut rendered)?;
+                        if let Some(field) = fields.last_mut()
+                            && let FieldPhase::Result { content } = &mut field.phase
+                        {
+                            content.push_str(&rendered);
+                        }
+                    } else if fields.is_empty() {
+                        let mut rendered = String::new();
+                        self.inline_element(zip, element, &mut rendered)?;
+                        out.push_str(&rendered);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Turn the visible text of one complex field into a Markdown link when
+    /// its instruction is a supported `HYPERLINK` field.
+    fn finish_field(&mut self, instruction: &str, content: String) -> String {
+        match self.resolve_field_instruction(instruction) {
+            None => content,
+            Some(Some(target)) => {
+                if content.trim().is_empty() {
+                    content
+                } else {
+                    self.links_extracted += 1;
+                    wrap_link(content, &target)
+                }
+            }
+            Some(None) => {
+                self.links_failed += 1;
+                content
+            }
+        }
+    }
+
+    /// Resolve a field instruction to a link target. `None` means the field
+    /// is not `HYPERLINK`; `Some(None)` means the link target is missing or
+    /// not supported.
+    fn resolve_field_instruction(&self, instruction: &str) -> Option<Option<String>> {
+        match parse_hyperlink_instruction(instruction)? {
+            FieldHyperlink::External(target) => Some(Some(target)),
+            FieldHyperlink::Anchor(anchor) => Some(self.internal_target(&anchor)),
+            FieldHyperlink::Unresolved => Some(None),
+        }
+    }
+
+    /// Build a Markdown link target for an internal bookmark link.
+    fn internal_target(&self, anchor: &str) -> Option<String> {
+        let name = anchor.trim();
+        if name.is_empty() {
+            return None;
+        }
+        if !self.bookmarks.contains(name)
+            && !self
+                .bookmarks
+                .iter()
+                .any(|bookmark| bookmark.eq_ignore_ascii_case(name))
+        {
+            return None;
+        }
+        Some(format!("#{}", escape_link_target(name)))
     }
 
     fn inline_element(
@@ -689,18 +869,50 @@ impl Renderer {
             "del" => {}
             "hyperlink" => {
                 let text = self.inline(zip, element)?;
-                let url = element
+                let rel_target = element
                     .attr("id")
                     .and_then(|id| self.rels.get(id))
-                    .map(|rel| rel.target.clone())
-                    .filter(|target| {
-                        target.starts_with("http://") || target.starts_with("https://")
-                    });
-                match url {
-                    Some(url) if !text.trim().is_empty() => {
-                        out.push_str(&format!("[{}]({url})", text.trim()));
+                    .map(|rel| rel.target.trim().to_string())
+                    .and_then(|target| supported_external(&target));
+                let target = match rel_target {
+                    Some(target) => Some(target),
+                    None => match element.attr("anchor") {
+                        Some(anchor) => self.internal_target(anchor),
+                        None => None,
+                    },
+                };
+                match target {
+                    Some(target) => {
+                        if text.trim().is_empty() {
+                            out.push_str(&text);
+                        } else {
+                            self.links_extracted += 1;
+                            out.push_str(&wrap_link(text, &target));
+                        }
                     }
-                    _ => out.push_str(&text),
+                    None => {
+                        self.links_failed += 1;
+                        out.push_str(&text);
+                    }
+                }
+            }
+            "fldSimple" => {
+                let text = self.inline(zip, element)?;
+                let instruction = element.attr("instr").unwrap_or_default();
+                match self.resolve_field_instruction(instruction) {
+                    Some(Some(target)) => {
+                        if text.trim().is_empty() {
+                            out.push_str(&text);
+                        } else {
+                            self.links_extracted += 1;
+                            out.push_str(&wrap_link(text, &target));
+                        }
+                    }
+                    Some(None) => {
+                        self.links_failed += 1;
+                        out.push_str(&text);
+                    }
+                    None => out.push_str(&text),
                 }
             }
             "footnoteReference" => {
@@ -743,7 +955,7 @@ impl Renderer {
                     out.push_str(&text);
                 }
             }
-            "sdt" | "sdtContent" | "ins" | "smartTag" | "customXml" | "fldSimple" | "bookmarkStart"
+            "sdt" | "sdtContent" | "ins" | "smartTag" | "customXml" | "bookmarkStart"
             | "bookmarkEnd" | "proofErr" => {
                 if element.name != "bookmarkStart" && element.name != "bookmarkEnd" {
                     out.push_str(&self.inline(zip, element)?);
@@ -1021,6 +1233,7 @@ impl Renderer {
             .or_else(|| root.child("ftr"))
             .unwrap_or(&root);
         let rels = ooxml::relationships(zip, part).map_err(|error| invalid(&error))?;
+        collect_bookmarks(container, &mut self.bookmarks);
         let saved_part = std::mem::replace(&mut self.part, part.to_string());
         let saved_rels = std::mem::replace(&mut self.rels, rels);
         let saved_blocks = std::mem::take(&mut self.blocks);
@@ -1127,6 +1340,187 @@ fn referenced_header_footer_parts(
         }
     });
     parts
+}
+
+/// Collect the names of all bookmarks in one XML container.
+fn collect_bookmarks(element: &Element, bookmarks: &mut HashSet<String>) {
+    element.walk(&mut |value| {
+        if value.name == "bookmarkStart"
+            && let Some(name) = value.attr("name")
+            && !name.is_empty()
+        {
+            bookmarks.insert(name.to_string());
+        }
+    });
+}
+
+/// A field that Word stores as several runs: instruction, separator, result.
+struct ComplexField {
+    instruction: String,
+    phase: FieldPhase,
+}
+
+enum FieldPhase {
+    Instruction,
+    Result { content: String },
+}
+
+fn run_has_field_marker(run: &Element) -> bool {
+    run.children.iter().any(|node| {
+        matches!(
+            node,
+            Node::Element(element)
+                if matches!(element.name.as_str(), "fldChar" | "instrText" | "delInstrText")
+        )
+    })
+}
+
+fn append_field_text(out: &mut String, fields: &mut [ComplexField], text: &str) {
+    if let Some(field) = fields.last_mut() {
+        match &mut field.phase {
+            FieldPhase::Instruction => field.instruction.push_str(text),
+            FieldPhase::Result { content } => content.push_str(text),
+        }
+    } else {
+        out.push_str(text);
+    }
+}
+
+enum FieldHyperlink {
+    External(String),
+    Anchor(String),
+    Unresolved,
+}
+
+/// Read a Word `HYPERLINK` field instruction. `None` means the field is not
+/// a hyperlink. `External` holds a supported URL, `Anchor` a bookmark name.
+fn parse_hyperlink_instruction(instruction: &str) -> Option<FieldHyperlink> {
+    let text = instruction.trim();
+    let bytes = text.as_bytes();
+    if bytes.len() < 9 || !bytes[..9].eq_ignore_ascii_case(b"HYPERLINK") {
+        return None;
+    }
+    let rest = &text[9..];
+    if rest.starts_with(|character: char| !character.is_whitespace()) {
+        return None;
+    }
+    let tokens = field_tokens(rest.trim_start());
+    let mut argument: Option<String> = None;
+    let mut anchor: Option<String> = None;
+    let mut index = 0;
+    while index < tokens.len() {
+        let token = &tokens[index];
+        if let Some(switch) = token.strip_prefix('\\') {
+            let has_argument = tokens
+                .get(index + 1)
+                .is_some_and(|value| !value.starts_with('\\'));
+            if switch.eq_ignore_ascii_case("l") {
+                let Some(value) = tokens.get(index + 1).filter(|_| has_argument) else {
+                    return Some(FieldHyperlink::Unresolved);
+                };
+                anchor = Some(value.clone());
+                index += 2;
+                continue;
+            }
+            // Switches such as \o "tooltip" and \t "_blank" take one value.
+            index += if has_argument { 2 } else { 1 };
+            continue;
+        }
+        if argument.is_none() {
+            argument = Some(token.clone());
+        }
+        index += 1;
+    }
+    if let Some(anchor) = anchor.filter(|value| !value.trim().is_empty()) {
+        return Some(FieldHyperlink::Anchor(anchor));
+    }
+    match argument.as_deref().map(str::trim) {
+        Some(value) if !value.is_empty() => match supported_external(value) {
+            Some(target) => Some(FieldHyperlink::External(target)),
+            None => Some(FieldHyperlink::Unresolved),
+        },
+        _ => Some(FieldHyperlink::Unresolved),
+    }
+}
+
+/// Split a field instruction into words and switches. Quoted text may hold
+/// spaces; `\"` gives a literal quote.
+fn field_tokens(input: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    let mut chars = input.chars().peekable();
+    while let Some(character) = chars.next() {
+        if quoted {
+            if character == '\\' {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                }
+            } else if character == '"' {
+                quoted = false;
+            } else {
+                current.push(character);
+            }
+            continue;
+        }
+        match character {
+            '"' => quoted = true,
+            '\\' => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+                current.push('\\');
+            }
+            character if character.is_whitespace() => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(character),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// Return a supported external link target, without leading or trailing space.
+fn supported_external(target: &str) -> Option<String> {
+    let target = target.trim();
+    if target.starts_with("http://")
+        || target.starts_with("https://")
+        || target.starts_with("mailto:")
+    {
+        Some(target.to_string())
+    } else {
+        None
+    }
+}
+
+fn escape_link_target(target: &str) -> String {
+    target
+        .replace(' ', "%20")
+        .replace('(', "%28")
+        .replace(')', "%29")
+}
+
+/// Keep the link label between brackets and outer spaces outside the link.
+fn wrap_link(inner: String, target: &str) -> String {
+    let trimmed = inner.trim();
+    if trimmed.is_empty() {
+        return inner;
+    }
+    let leading = inner.len() - inner.trim_start().len();
+    let trailing = inner.len() - inner.trim_end().len();
+    let label = trimmed.replace('\n', " ");
+    format!(
+        "{}[{}]({}){}",
+        &inner[..leading],
+        label,
+        escape_link_target(target),
+        &inner[inner.len() - trailing..]
+    )
 }
 
 fn is_on(element: &Element) -> bool {
@@ -1527,6 +1921,9 @@ mod tests {
             list_counters: HashMap::new(),
             non_decimal_lists: 0,
             rels: HashMap::new(),
+            bookmarks: HashSet::new(),
+            links_extracted: 0,
+            links_failed: 0,
             footnotes: HashMap::new(),
             endnotes: HashMap::new(),
             note_numbers: HashMap::new(),
