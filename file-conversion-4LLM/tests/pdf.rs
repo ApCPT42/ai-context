@@ -182,6 +182,32 @@ fn build_pdf_with_links() -> Vec<u8> {
     ])
 }
 
+fn build_pdf_with_outline() -> Vec<u8> {
+    let page_one_content = b"BT /F1 14 Tf 72 720 Td (Bab satu) Tj ET";
+    let page_two_content = b"BT /F1 14 Tf 72 720 Td (Bab dua) Tj ET";
+    let stream = |content: &[u8]| {
+        let mut object = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+        object.extend_from_slice(content);
+        object.extend_from_slice(b"\nendstream");
+        object
+    };
+    assemble_pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>".to_vec(),
+        stream(page_one_content),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>".to_vec(),
+        stream(page_two_content),
+        b"<< /Type /Outlines /First 9 0 R /Last 12 0 R /Count 4 >>".to_vec(),
+        b"<< /Title (Bab Satu) /Parent 8 0 R /Dest [4 0 R /Fit] /Next 11 0 R /First 10 0 R /Last 10 0 R /Count 1 >>".to_vec(),
+        b"<< /Title (Bagian A) /Parent 9 0 R /Dest [6 0 R /Fit] >>".to_vec(),
+        b"<< /Title (Situs) /Parent 8 0 R /Prev 9 0 R /Next 12 0 R /A << /S /URI /URI (https://example.com/bab-dua) >> >>".to_vec(),
+        b"<< /Title (Tanpa Tujuan) /Parent 8 0 R /Prev 11 0 R >>".to_vec(),
+    ])
+}
+
 fn build_pdf_with_column_text(columns: &[(&[&str], f32)]) -> Vec<u8> {
     let mut stream = String::from("BT /F1 10 Tf\n");
     for (lines, x) in columns {
@@ -236,6 +262,14 @@ fn scanned_pdf() -> Vec<u8> {
         .join("tests")
         .join("fixtures")
         .join("scanned.pdf");
+    fs::read(fixture).unwrap()
+}
+
+fn outline_pdf_fixture() -> Vec<u8> {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("pdf_outline.pdf");
     fs::read(fixture).unwrap()
 }
 
@@ -562,6 +596,73 @@ fn pdf_links_are_extracted_to_markdown() {
     let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
     assert!(readme.contains("Links extracted: 2."), "{readme}");
     assert!(readme.contains("Links not extracted: 1."), "{readme}");
+}
+
+#[test]
+fn pdf_outline_is_extracted_to_markdown() {
+    let root = TempRoot::new("outline");
+    let output = root.output();
+    let source = root.file("garis.pdf", &build_pdf_with_outline());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pdf-outline",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(
+        content.starts_with(
+            "## Outline\n\n- [Bab Satu](#page-1)\n  - [Bagian A](#page-2)\n- [Situs](https://example.com/bab-dua)\n- Tanpa Tujuan\n\n## Page 1"
+        ),
+        "{content}"
+    );
+    let manifest = read_manifest(&outcome.package_dir);
+    assert_eq!(manifest.status, Status::Partial);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "OUTLINE_NOT_EXTRACTED"
+                && warning.message.contains("1 outline entries")),
+        "{:?}",
+        manifest.warnings
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Outline entries extracted: 4."), "{readme}");
+    assert!(readme.contains("Outline entries not extracted: 1."), "{readme}");
+}
+
+#[test]
+fn real_pdf_outline_is_extracted() {
+    let root = TempRoot::new("real-outline");
+    let output = root.output();
+    let source = root.file("garis-libreoffice.pdf", &outline_pdf_fixture());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-pdf-outline",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.starts_with("## Outline\n\n"), "{content}");
+    assert!(content.contains("- [Bab Satu](#page-1)"), "{content}");
+    assert!(content.contains("  - [Bagian A](#page-1)"), "{content}");
+    assert!(content.contains("- [Bab Dua](#page-2)"), "{content}");
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(
+        manifest
+            .warnings
+            .iter()
+            .all(|warning| warning.code != "OUTLINE_NOT_EXTRACTED"),
+        "{:?}",
+        manifest.warnings
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Outline entries extracted: 3."), "{readme}");
 }
 
 #[test]

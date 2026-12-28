@@ -28,6 +28,10 @@ const MAX_IMAGE_SIDE: u32 = 10_000;
 /// Largest page bitmap made for OCR or image encoding.
 const MAX_PAGE_RENDER_PIXELS: u64 = 6_000_000;
 const MAX_PAGE_RENDER_SIDE: u32 = 10_000;
+/// Most outline entries written from one PDF.
+const MAX_OUTLINE_ENTRIES: usize = 2000;
+/// Deepest outline level written from one PDF.
+const MAX_OUTLINE_DEPTH: usize = 32;
 /// Smallest number of rows a block needs before it is treated as a table.
 const MIN_TABLE_ROWS: usize = 3;
 /// Longest table cell, in characters.
@@ -76,6 +80,8 @@ pub(crate) fn convert(
     let mut image_entries: Vec<Value> = Vec::new();
     let mut link_entries: Vec<Value> = Vec::new();
     let mut links_failed = 0usize;
+    let mut outline_entries: Vec<Value> = Vec::new();
+    let mut outline_failed = 0usize;
     let mut ocr_pages: Vec<usize> = Vec::new();
     let mut ocr_empty: Vec<usize> = Vec::new();
     let mut ocr_failed: Vec<String> = Vec::new();
@@ -152,6 +158,8 @@ pub(crate) fn convert(
         }
     }
 
+    extract_outline(&document, &mut outline_entries, &mut outline_failed);
+
     if !unreadable.is_empty() && unreadable.len() == page_count {
         return Err(invalid(&format!(
             "no page could be read: {}",
@@ -187,6 +195,14 @@ pub(crate) fn convert(
             "LINKS_NOT_EXTRACTED",
             &format!(
                 "{links_failed} link(s) could not be read or use an unsupported action; their link targets are not in the package."
+            ),
+        ));
+    }
+    if outline_failed > 0 {
+        warnings.push(warning(
+            "OUTLINE_NOT_EXTRACTED",
+            &format!(
+                "{outline_failed} outline entries have no readable title or target, or exceed the outline limit; their titles or targets are not in the package."
             ),
         ));
     }
@@ -251,11 +267,34 @@ pub(crate) fn convert(
     };
     warnings.push(warning("LAYOUT_NOT_RECONSTRUCTED", &layout_message));
 
-    let mut content = if blocks.is_empty() {
-        String::new()
-    } else {
-        format!("{}\n", blocks.join("\n\n"))
-    };
+    let mut content = String::new();
+    if !outline_entries.is_empty() {
+        content.push_str("## Outline\n\n");
+        for entry in &outline_entries {
+            let depth = entry["depth"].as_u64().unwrap_or(0) as usize;
+            let title = entry["title"].as_str().unwrap_or_default();
+            content.push_str(&"  ".repeat(depth));
+            if let Some(url) = entry["url"].as_str() {
+                content.push_str(&format!(
+                    "- [{}]({})\n",
+                    link_label(title),
+                    link_target(url)
+                ));
+            } else if let Some(page) = entry["page"].as_u64() {
+                content.push_str(&format!(
+                    "- [{}](#page-{page})\n",
+                    link_label(title)
+                ));
+            } else {
+                content.push_str(&format!("- {title}\n"));
+            }
+        }
+        content.push('\n');
+    }
+    if !blocks.is_empty() {
+        content.push_str(&blocks.join("\n\n"));
+        content.push('\n');
+    }
     if !image_entries.is_empty() {
         if !content.is_empty() {
             content.push_str("\n");
@@ -327,6 +366,15 @@ pub(crate) fn convert(
     }
     if links_failed > 0 {
         summary.push(format!("Links not extracted: {links_failed}."));
+    }
+    if !outline_entries.is_empty() {
+        summary.push(format!(
+            "Outline entries extracted: {}.",
+            outline_entries.len()
+        ));
+    }
+    if outline_failed > 0 {
+        summary.push(format!("Outline entries not extracted: {outline_failed}."));
     }
     if tables > 0 {
         summary.push(format!("Tables reconstructed: {tables}."));
@@ -789,6 +837,91 @@ fn extract_page_links(
             }));
         } else {
             *failed += 1;
+        }
+    }
+}
+
+/// Read the document outline (bookmarks) in depth-first order. Entries with a
+/// URL or a page destination become Markdown links; nested entries are
+/// indented. Entries without a readable title or target are still written as
+/// plain titles or counted as failed.
+fn extract_outline(
+    document: &PdfDocument<'_>,
+    entries: &mut Vec<Value>,
+    failed: &mut usize,
+) {
+    let bookmarks = document.bookmarks();
+    let Some(root) = bookmarks.root() else {
+        return;
+    };
+    let mut stack = vec![(root, 0usize)];
+    let mut steps = 0usize;
+    while let Some((bookmark, depth)) = stack.pop() {
+        steps += 1;
+        if steps > MAX_OUTLINE_ENTRIES * 4 {
+            *failed += 1;
+            break;
+        }
+        if depth > MAX_OUTLINE_DEPTH || entries.len() >= MAX_OUTLINE_ENTRIES {
+            *failed += 1;
+            continue;
+        }
+        let title = bookmark
+            .title()
+            .map(|value| clean_line(&normalize_text(&value)))
+            .unwrap_or_default();
+        let mut url: Option<String> = None;
+        let mut page: Option<usize> = None;
+        if let Some(action) = bookmark.action() {
+            if let Some(uri_action) = action.as_uri_action() {
+                if let Ok(value) = uri_action.uri() {
+                    let value = value.trim();
+                    if !value.is_empty() {
+                        url = Some(value.to_string());
+                    }
+                }
+            } else if let Some(local) = action.as_local_destination_action()
+                && let Ok(destination) = local.destination()
+                && let Ok(index) = destination.page_index()
+            {
+                page = usize::try_from(index + 1).ok();
+            }
+        }
+        if url.is_none()
+            && page.is_none()
+            && let Some(destination) = bookmark.destination()
+            && let Ok(index) = destination.page_index()
+        {
+            page = usize::try_from(index + 1).ok();
+        }
+        if !title.is_empty() {
+            if let Some(url) = url {
+                entries.push(json!({
+                    "depth": depth,
+                    "title": title,
+                    "url": url,
+                }));
+            } else if let Some(page) = page {
+                entries.push(json!({
+                    "depth": depth,
+                    "title": title,
+                    "page": page,
+                }));
+            } else {
+                entries.push(json!({
+                    "depth": depth,
+                    "title": title,
+                }));
+                *failed += 1;
+            }
+        } else {
+            *failed += 1;
+        }
+        if let Some(sibling) = bookmark.next_sibling() {
+            stack.push((sibling, depth));
+        }
+        if let Some(child) = bookmark.first_child() {
+            stack.push((child, depth + 1));
         }
     }
 }

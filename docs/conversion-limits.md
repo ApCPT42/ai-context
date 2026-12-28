@@ -98,6 +98,12 @@ setiap paket.
   link. Tautan tidak ditandai langsung di dalam teks halaman. Tautan yang
   memakai aksi lain atau tidak dapat dibaca memberi peringatan
   `LINKS_NOT_EXTRACTED`.
+- Outline/bookmark PDF diekstrak ke bagian `## Outline` di awal Markdown dalam
+  urutan bertingkat. Setiap entri ditulis `- [judul](#page-N)` untuk tujuan
+  halaman dan `- [judul](url)` untuk tujuan URL. Entri bertingkat diindentasi
+  dua spasi per tingkat. Entri tanpa tujuan ditulis sebagai judul biasa tanpa
+  tautan dan memberi peringatan `OUTLINE_NOT_EXTRACTED`. Batas entri adalah
+  2000 entri dan kedalaman 32 tingkat.
 
 ## Batas HTML
 
@@ -498,3 +504,6 @@ setiap paket.
 - Hyperlink RTF sekarang diekstrak ke `[teks](url)` untuk URL `http`, `https`,
   dan `mailto`, termasuk label tebal dan tautan dari file RTF nyata
   LibreOffice. Sebelumnya tautan dibuang dan hanya teksnya yang tersisa.
+- Outline/bookmark PDF sekarang diekstrak ke bagian `## Outline` dengan tautan
+  ke halaman atau URL, termasuk outline bertingkat dari file PDF nyata
+  LibreOffice. Sebelumnya outline dibuang tanpa peringatan.
