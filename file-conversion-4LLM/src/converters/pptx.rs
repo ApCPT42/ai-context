@@ -109,7 +109,15 @@ pub(crate) fn convert_at_depth(
             .find(|rel| rel.kind.ends_with("/notesSlide"))
             .and_then(|rel| ooxml::resolve_target(part, &rel.target))
         {
-            slide.notes = read_notes(&mut zip, &notes_part)?;
+            slide.notes = read_notes(
+                &mut zip,
+                &notes_part,
+                &mut renderer.media,
+                &mut renderer.missing_images,
+                &renderer.slide_numbers,
+                &mut renderer.links_extracted,
+                &mut renderer.links_failed,
+            )?;
         }
 
         let mut comment_rels: Vec<(&String, &ooxml::Relationship)> = slide_rels.iter().collect();
@@ -1027,12 +1035,18 @@ fn wrap_run(inner: &str, bold: bool, italic: bool, strike: bool) -> String {
 fn read_notes(
     zip: &mut ZipArchive<Cursor<&[u8]>>,
     part: &str,
+    media: &mut MediaStore,
+    missing_images: &mut usize,
+    slide_numbers: &HashMap<String, usize>,
+    links_extracted: &mut usize,
+    links_failed: &mut usize,
 ) -> Result<Vec<String>, ConvertError> {
     let Some(xml) = ooxml::part_text(zip, part).map_err(|error| invalid(&error))? else {
         return Ok(Vec::new());
     };
     let root = xmltree::parse(&xml)
         .map_err(|error| invalid(&format!("notes part '{part}' is not valid XML: {error}")))?;
+    let rels = ooxml::relationships(zip, part).map_err(|error| invalid(&error))?;
     let mut lines = Vec::new();
     let mut shapes = Vec::new();
     root.walk(&mut |element| {
@@ -1053,7 +1067,18 @@ fn read_notes(
             continue;
         };
         for paragraph in body.children_named("p") {
-            let text = paragraph.text().trim().to_string();
+            let text = paragraph_text(
+                zip,
+                part,
+                &rels,
+                paragraph,
+                media,
+                missing_images,
+                slide_numbers,
+                links_extracted,
+                links_failed,
+            )?;
+            let text = text.trim().to_string();
             if !text.is_empty() {
                 lines.push(text);
             }

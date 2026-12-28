@@ -762,6 +762,92 @@ fn pptx_with_emphasis() -> Vec<u8> {
     ])
 }
 
+fn pptx_with_notes_formatting() -> Vec<u8> {
+    let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:sldIdLst><p:sldId id="256" r:id="rId2"/></p:sldIdLst>
+</p:presentation>"#;
+    let presentation_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>"#;
+    let slide = r#"<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:cSld><p:spTree>
+  <p:sp><p:nvSpPr><p:nvPr/></p:nvSpPr><p:txBody><a:p><a:r><a:t>Isi slide</a:t></a:r></a:p></p:txBody></p:sp>
+</p:spTree></p:cSld>
+</p:sld>"#;
+    let slide_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>
+</Relationships>"#;
+    let notes = r#"<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<p:cSld><p:spTree>
+  <p:sp><p:nvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr></p:sp>
+  <p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr><p:txBody>
+    <a:p><a:r><a:rPr b="1"/><a:t>Tebal</a:t></a:r><a:r><a:t xml:space="preserve"> dan </a:t></a:r><a:r><a:rPr i="1"/><a:t>miring</a:t></a:r></a:p>
+    <a:p><a:r><a:rPr strike="sngStrike"/><a:t>coret</a:t></a:r></a:p>
+    <a:p><a:r><a:rPr><a:hlinkClick r:id="rId1"/></a:rPr><a:t>Situs</a:t></a:r><a:r><a:t xml:space="preserve"> biasa</a:t></a:r></a:p>
+    <a:p><a:r><a:rPr><a:hlinkClick r:id="rId2"/></a:rPr><a:t>Email</a:t></a:r></a:p>
+    <a:p><a:r><a:rPr><a:hlinkClick r:id="rId3"/></a:rPr><a:t>Tautan rusak</a:t></a:r></a:p>
+  </p:txBody></p:sp>
+</p:spTree></p:cSld>
+</p:notes>"#;
+    let notes_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://example.com/catatan" TargetMode="External"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="mailto:info@example.com" TargetMode="External"/>
+<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="not-a-url" TargetMode="External"/>
+</Relationships>"#;
+    package_bytes(&[
+        ("ppt/presentation.xml", presentation.as_bytes()),
+        ("ppt/_rels/presentation.xml.rels", presentation_rels.as_bytes()),
+        ("ppt/slides/slide1.xml", slide.as_bytes()),
+        ("ppt/slides/_rels/slide1.xml.rels", slide_rels.as_bytes()),
+        ("ppt/notesSlides/notesSlide1.xml", notes.as_bytes()),
+        (
+            "ppt/notesSlides/_rels/notesSlide1.xml.rels",
+            notes_rels.as_bytes(),
+        ),
+    ])
+}
+
+#[test]
+fn pptx_notes_formatting_and_hyperlinks_are_extracted() {
+    let root = TempRoot::new("pptx-notes-format");
+    let output = root.output();
+    let source = root.file("catatan.pptx", &pptx_with_notes_formatting());
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-pptx-notes-format",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("### Notes"), "{content}");
+    assert!(content.contains("**Tebal** dan *miring*"), "{content}");
+    assert!(content.contains("~~coret~~"), "{content}");
+    assert!(
+        content.contains("[Situs](https://example.com/catatan) biasa"),
+        "{content}"
+    );
+    assert!(
+        content.contains("[Email](mailto:info@example.com)"),
+        "{content}"
+    );
+    assert!(content.contains("Tautan rusak"), "{content}");
+    assert!(!content.contains("not-a-url"), "{content}");
+
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "LINKS_NOT_EXTRACTED"
+                && warning.message.contains("1 hyperlink(s)")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Hyperlinks extracted: 2."), "{readme}");
+}
+
 fn pptx_with_links() -> Vec<u8> {
     let presentation = r#"<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
 <p:sldIdLst><p:sldId id="256" r:id="rId2"/><p:sldId id="257" r:id="rId3"/></p:sldIdLst>
@@ -897,6 +983,46 @@ fn real_pptx_inline_formatting_is_extracted() {
     assert!(content.contains("Selesai."), "{content}");
     let manifest = read_manifest(&outcome.package_dir);
     assert_eq!(manifest.status, Status::Success, "{:?}", manifest.warnings);
+}
+
+#[test]
+fn real_pptx_notes_formatting_and_hyperlinks_are_extracted() {
+    let root = TempRoot::new("real-pptx-notes");
+    let output = root.output();
+    let source = root.file("catatan.pptx", &real_fixture("pptx_notes.pptx"));
+
+    let outcome = convert(&ConvertRequest::new(
+        source.as_path(),
+        output.as_path(),
+        "task-real-pptx-notes",
+    ))
+    .unwrap();
+
+    let content = fs::read_to_string(outcome.package_dir.join("content.md")).unwrap();
+    assert!(content.contains("### Notes"), "{content}");
+    assert!(
+        content.contains("**Tebal** dan *miring* dan coret."),
+        "{content}"
+    );
+    assert!(
+        content.contains(
+            "[Situs catatan](https://example.com/catatan) dan [Email](mailto:info@example.com)"
+        ),
+        "{content}"
+    );
+    assert!(content.contains("Tautan rusak"), "{content}");
+    assert!(!content.contains("not-a-url"), "{content}");
+    let manifest = read_manifest(&outcome.package_dir);
+    assert!(
+        manifest.warnings.iter().any(|warning| {
+            warning.code == "LINKS_NOT_EXTRACTED"
+                && warning.message.contains("1 hyperlink(s)")
+        }),
+        "{:?}",
+        manifest.warnings
+    );
+    let readme = fs::read_to_string(outcome.package_dir.join("README.md")).unwrap();
+    assert!(readme.contains("Hyperlinks extracted: 2."), "{readme}");
 }
 
 #[test]

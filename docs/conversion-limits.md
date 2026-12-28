@@ -242,7 +242,12 @@ setiap paket.
   `mc:Fallback` atau `vmlDrawing` ikut diekstrak.
 - Teks, bullet, tabel, gambar, dan catatan pembicara diekstrak. Teks tebal,
   miring, dan coret ditulis dengan penanda Markdown `**tebal**`, `*miring*`,
-  dan `~~coret~~`.
+  dan `~~coret~~`, termasuk di catatan pembicara.
+- Hyperlink di catatan pembicara ditulis `[teks](url)` untuk URL `http`,
+  `https`, dan `mailto`, serta `[teks](#slide-N)` untuk slide lain. Teks
+  hyperlink yang tujuannya tidak dapat dibaca tetap ditulis tanpa tautan dan
+  memberi peringatan `LINKS_NOT_EXTRACTED`. Jumlah hyperlink di catatan ikut
+  dihitung di ringkasan.
 - Hyperlink pada teks slide dan sel tabel ditulis `[teks](url)` untuk URL
   `http`, `https`, dan `mailto`. Hyperlink ke slide lain dalam presentasi yang
   sama ditulis `[teks](#slide-N)`. Teks hyperlink yang tujuannya tidak dapat
@@ -550,3 +555,8 @@ setiap paket.
   gagal memberi peringatan `HYPERLINKS_NOT_EXTRACTED`. Sebelumnya hyperlink
   hanya dicatat di `metadata/workbook.json` tanpa bagian Markdown, sedangkan
   tautan internal dan tautan gagal diabaikan tanpa peringatan.
+- Catatan pembicara PPTX sekarang mempertahankan teks tebal, miring, dan
+  coret serta hyperlink `http`, `https`, `mailto`, dan tautan ke slide lain,
+  termasuk dari file PPTX nyata PowerPoint. Tautan yang gagal memberi
+  peringatan `LINKS_NOT_EXTRACTED`. Sebelumnya catatan hanya diambil sebagai
+  teks polos tanpa tautan.
